@@ -1,0 +1,6 @@
+{
+  "name": "KRUKOV TEK ANTSIRABE",
+  "description": "Application complète de gestion d'installation, facturation, devis, comptabilité, rapports terrain avec photos, GPS et badges QR code pour KRUKOV TEK ANTSIRABE.",
+  "requestFramePermissions": ["geolocation", "camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
