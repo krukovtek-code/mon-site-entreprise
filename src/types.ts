@@ -9,6 +9,12 @@ export interface CompanySettings {
   email: string;
   phone: string;
   phoneSecondary?: string; // e.g. 038 85 43 013
+  phoneMvola?: string;
+  phoneOrange?: string;
+  phoneAirtel?: string;
+  bankName?: string;
+  bankRib?: string;
+  managerName?: string;
   legalStatus: 'micro-entreprise' | 'ei-reel';
   activityType: 'service' | 'vente' | 'liberal';
   vatRegime: 'non-assujetti' | 'assujetti';
@@ -46,7 +52,8 @@ export interface InvoiceItem {
   description: string;
   unitPriceHT: number;
   quantity: number;
-  vatRate: number; // e.g. 20, 10, 5.5, 0
+  vatRate?: number; // e.g. 20, 10, 5.5, 0
+  totalHT?: number;
 }
 
 export interface DocumentHistoryEvent {
@@ -70,7 +77,7 @@ export interface Invoice {
   totalHT: number;
   totalTTC: number;
   totalVAT: number;
-  status: 'draft' | 'pending' | 'paid' | 'overdue' | 'cancelled';
+  status: 'draft' | 'pending' | 'paid' | 'overdue' | 'cancelled' | 'validated';
   archived?: boolean;
   notes?: string;
   history?: DocumentHistoryEvent[];
@@ -114,7 +121,7 @@ export type UserRole = 'admin' | 'secretariat' | 'chef_equipe' | 'equipe_terrain
 export interface UserAccount {
   id: string;
   username: string;
-  password: string; // Plain password or PIN
+  password?: string; // Only supplied on creation or password change; never returned by server
   name: string;
   role: UserRole;
   phone?: string;
@@ -136,6 +143,20 @@ export interface UserAccount {
   signedDate?: string; // Date of digital signature
   active: boolean;
   createdDate: string;
+}
+
+export interface DocumentRecord {
+  id: string;
+  title: string;
+  category: 'facture' | 'devis' | 'mission' | 'rapport' | 'contrat' | 'technique' | 'autre';
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedBy: string;
+  uploadedById: string;
+  relatedEntityId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface WorkerSalaryPayment {
@@ -249,34 +270,44 @@ export interface TimePunch {
 
 export interface DailyFieldReport {
   id: string; // e.g. "RPT-2026-001"
-  workerId: string;
-  workerName: string;
-  workerRole: string;
+  workerId?: string;
+  workerName?: string;
+  workerRole?: string;
   date: string; // YYYY-MM-DD
   time: string; // HH:MM:SS
   siteName: string;
   clientName?: string;
-  workDoneText: string;
-  progressPercent: number; // 0-100%
-  photos: string[]; // Base64 data URLs
+  workDoneText?: string;
+  progressPercent?: number; // 0-100%
+  photos?: string[]; // Base64 data URLs
   materialsUsed?: string;
   gpsCoordinates?: {
     latitude: number;
     longitude: number;
     accuracy?: number;
   };
-  createdAt: string;
+  createdAt?: string;
+  authorName?: string;
+  workersPresentCount?: number;
+  weather?: string;
+  progressPercentage?: number;
+  workAccomplished?: string;
+  issuesOrDelays?: string;
+  nextSteps?: string;
 }
 
 export interface SiteIncidentReport {
   id: string; // e.g. "INC-2026-001"
-  workerId: string;
-  workerName: string;
-  workerRole: string;
+  workerId?: string;
+  workerName?: string;
+  workerRole?: string;
+  reportedById?: string;
+  reportedByName?: string;
+  reportedByRole?: UserRole | string;
   date: string;
   time: string;
   siteName: string;
-  severity: 'critique' | 'urgent' | 'normal';
+  severity: 'critique' | 'urgent' | 'normal' | 'haute';
   title: string;
   description: string;
   photoUrl?: string;
@@ -326,6 +357,11 @@ export interface ChatChannel {
   name: string;
   description?: string;
   isDirectMessage: boolean;
+  teamType?: 'all' | 'terrain' | 'atelier' | 'secretariat' | 'logistique' | 'custom';
+  isPrivate?: boolean;
+  allowedRoles?: string[];
+  encrypted?: boolean;
+  securityLevel?: 'standard' | 'confidential' | 'restricted';
   participantIds?: string[];
   unreadCount?: number;
   lastMessage?: string;

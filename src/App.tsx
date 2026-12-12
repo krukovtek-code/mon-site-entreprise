@@ -1,42 +1,57 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  CompanySettings, 
-  Client, 
-  Invoice, 
-  Quote, 
-  Transaction, 
-  Worker, 
-  TimePunch, 
-  UserAccount, 
-  AccessLog, 
-  MissionOrder, 
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  CompanySettings,
+  Client,
+  Invoice,
+  Quote,
+  Transaction,
+  Worker,
+  TimePunch,
+  UserAccount,
+  AccessLog,
+  MissionOrder,
   UserRole,
   DailyFieldReport,
   SiteIncidentReport,
   AutoArchiveResult,
-  WorkerSalaryPayment
+  WorkerSalaryPayment,
+  ChatMessage,
+  ChatChannel,
+  MonthlyWageConfig,
+  DocumentRecord,
+  WhatsAppConfig,
+  WhatsAppMessageLog,
 } from './types';
 import { isOlderThanYears, getArchiveCutoffDate } from './utils';
-import { 
-  Activity, 
-  Users, 
-  FileText, 
+import { api, ApiError, setAuthToken } from './services/api';
+import { DEFAULT_WHATSAPP_CONFIG } from './services/whatsappService';
+import { useRealtimeComms } from './hooks/useRealtimeComms';
+import {
+  Activity,
+  Users,
+  FileText,
   FileSpreadsheet,
-  Landmark, 
-  Settings as SettingsIcon, 
-  LogOut, 
-  Clock, 
-  ArrowRight,
+  Landmark,
+  Settings as SettingsIcon,
+  LogOut,
+  Clock,
   Eye,
   EyeOff,
   Lock,
   User as UserIcon,
   Shield,
   Briefcase,
-  AlertTriangle,
   FileCheck,
   MessageSquare,
-  DollarSign
+  DollarSign,
+  Menu,
+  X,
+  ChevronRight,
+  FolderOpen,
+  ArrowLeft,
+  Wifi,
+  WifiOff,
+  UserCog,
 } from 'lucide-react';
 
 // Subcomponents
@@ -52,51 +67,46 @@ import MissionsAndBadges from './components/MissionsAndBadges';
 import FieldReportsAndIncidents from './components/FieldReportsAndIncidents';
 import TeamWageLedger from './components/TeamWageLedger';
 import TeamChatPlatform from './components/TeamChatPlatform';
+import FloatingChatWidget from './components/FloatingChatWidget';
+import ChatNotificationToast from './components/ChatNotificationToast';
 import WhatsAppSyncHub from './components/WhatsAppSyncHub';
+import DocumentsManager from './components/DocumentsManager';
+import IncomingCallModal from './components/IncomingCallModal';
+import MyProfileModal from './components/MyProfileModal';
 import Logo from './components/Logo';
 
+const DEFAULT_SETTINGS: CompanySettings = {
+  siret: '',
+  vatNumber: '',
+  nif: '401 86 122 96',
+  stat: '63122 12 2024 0 01200',
+  address: 'Lot 0704b41BIS ANTSEVA ANTSIRABE',
+  ownerName: 'TSINJO Anderson',
+  companyName: 'Krukov Tek Antsirabe',
+  email: 'contact@krukovtek.mg',
+  phone: '033 51 848 75',
+  legalStatus: 'micro-entreprise',
+  activityType: 'service',
+  vatRegime: 'non-assujetti',
+  taxSystem: 'standard',
+};
+
 export default function App() {
-  // Database state
+  // Auth & Boot state
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [authCheckError, setAuthCheckError] = useState('');
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [isLoadingData, setIsLoadingData] = useState(false);
-  const [settings, setSettings] = useState<CompanySettings>({
-    siret: '',
-    vatNumber: '',
-    nif: '3001234567',
-    stat: '12345 11 2020 0 12345',
-    address: 'Lot 0704b41BIS ANTSEVA ANTSIRABE',
-    ownerName: 'tsinjo anderson',
-    companyName: 'krukov tek antsirabe',
-    email: 'tsinjomarkov0310@gmail.com',
-    phone: '0335184875',
-    legalStatus: 'micro-entreprise',
-    activityType: 'service',
-    vatRegime: 'non-assujetti',
-    taxSystem: 'standard',
-  });
-  const [clients, setClients] = useState<Client[]>([]);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [quotes, setQuotes] = useState<Quote[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [workers, setWorkers] = useState<Worker[]>([]);
-  const [timePunches, setTimePunches] = useState<TimePunch[]>([]);
-  const [userAccounts, setUserAccounts] = useState<UserAccount[]>([]);
-  const [accessLogs, setAccessLogs] = useState<AccessLog[]>([]);
-  const [missionOrders, setMissionOrders] = useState<MissionOrder[]>([]);
-  const [dailyReports, setDailyReports] = useState<DailyFieldReport[]>([]);
-  const [siteIncidents, setSiteIncidents] = useState<SiteIncidentReport[]>([]);
-  const [salaryPayments, setSalaryPayments] = useState<WorkerSalaryPayment[]>([]);
-  const [capital, setCapital] = useState<number>(() => {
-    const stored = localStorage.getItem('krukov_capital');
-    return stored ? Number(stored) : 10000000;
-  });
 
-  // Current authenticated user state
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
-    const stored = localStorage.getItem('krukov_current_user');
-    return stored ? JSON.parse(stored) : null;
-  });
-
-  const isAuthenticated = !!currentUser;
+  // Setup Admin form state (first-run bootstrap)
+  const [setupUsername, setSetupUsername] = useState('');
+  const [setupName, setSetupName] = useState('');
+  const [setupEmail, setSetupEmail] = useState('');
+  const [setupPhone, setSetupPhone] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupError, setSetupError] = useState('');
+  const [isSettingUp, setIsSettingUp] = useState(false);
 
   // Login form state
   const [username, setUsername] = useState('');
@@ -107,1007 +117,388 @@ export default function App() {
 
   // Standalone Worker Quick Punch Terminal Mode View
   const [isWorkerTerminalMode, setIsWorkerTerminalMode] = useState(false);
+  const [terminalWorkers, setTerminalWorkers] = useState<Worker[]>([]);
+  const [terminalPunches, setTerminalPunches] = useState<TimePunch[]>([]);
+  const [terminalCompanyName, setTerminalCompanyName] = useState('Krukov Tek Antsirabe');
 
-  // Navigation tab
+  // Database State (hydrated from SQLite via /api/bootstrap)
+  const [settings, setSettings] = useState<CompanySettings>(DEFAULT_SETTINGS);
+  const [capital, setCapital] = useState<number>(0);
+  const [userAccounts, setUserAccounts] = useState<UserAccount[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [missionOrders, setMissionOrders] = useState<MissionOrder[]>([]);
+  const [dailyReports, setDailyReports] = useState<DailyFieldReport[]>([]);
+  const [siteIncidents, setSiteIncidents] = useState<SiteIncidentReport[]>([]);
+  const [timePunches, setTimePunches] = useState<TimePunch[]>([]);
+  const [salaryPayments, setSalaryPayments] = useState<WorkerSalaryPayment[]>([]);
+  const [wageConfigs, setWageConfigs] = useState<MonthlyWageConfig[]>([]);
+  const [accessLogs, setAccessLogs] = useState<AccessLog[]>([]);
+  const [chatChannels, setChatChannels] = useState<ChatChannel[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [whatsappConfig, setWhatsappConfig] = useState<WhatsAppConfig>(DEFAULT_WHATSAPP_CONFIG);
+  const [whatsappLogs, setWhatsappLogs] = useState<WhatsAppMessageLog[]>([]);
+
+  // Navigation & UI state
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
 
-  // Adjust active tab on login depending on user role permissions
-  useEffect(() => {
-    if (currentUser) {
-      if (currentUser.role === 'admin') {
-        setActiveTab('dashboard');
-      } else if (currentUser.role === 'secretariat') {
-        setActiveTab('invoices');
-      } else if (currentUser.role === 'chef_equipe') {
-        setActiveTab('quotes');
-      } else if (currentUser.role === 'equipe_terrain') {
-        setActiveTab('reports');
-      } else {
-        // employe & stagiaire
-        setActiveTab('pointage');
-      }
-    }
-  }, [currentUser?.id]);
+  // Chat & Notifications state
+  const [isFloatingChatOpen, setIsFloatingChatOpen] = useState(false);
+  const [chatInitialChannelId, setChatInitialChannelId] = useState<string>('general');
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [activeChatNotification, setActiveChatNotification] = useState<{
+    message: ChatMessage;
+    channelName: string;
+  } | null>(null);
 
-  // Load all initial databases
-  useEffect(() => {
-    setIsLoadingData(true);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const floatingChatOpenRef = useRef(isFloatingChatOpen);
+  floatingChatOpenRef.current = isFloatingChatOpen;
+  const channelsRef = useRef<ChatChannel[]>(chatChannels);
+  channelsRef.current = chatChannels;
+
+  // Audio Chime notification
+  const playNotificationChime = useCallback(() => {
     try {
-      // 1. Settings
-      const storedSettings = localStorage.getItem('krukov_settings');
-      if (storedSettings) {
-        setSettings(JSON.parse(storedSettings));
-      } else {
-        const defaultSettings: CompanySettings = {
-          siret: '',
-          vatNumber: '',
-          nif: '3001234567',
-          stat: '12345 11 2020 0 12345',
-          address: 'Lot 0704b41BIS ANTSEVA ANTSIRABE',
-          ownerName: 'tsinjo anderson',
-          companyName: 'krukov tek antsirabe',
-          email: 'tsinjomarkov0310@gmail.com',
-          phone: '0335184875',
-          legalStatus: 'micro-entreprise',
-          activityType: 'service',
-          vatRegime: 'non-assujetti',
-          taxSystem: 'standard',
-        };
-        setSettings(defaultSettings);
-        localStorage.setItem('krukov_settings', JSON.stringify(defaultSettings));
-      }
-
-      // 2. User Accounts with distinct roles, medical & emergency contacts
-      const storedUsers = localStorage.getItem('krukov_user_accounts');
-      if (storedUsers) {
-        setUserAccounts(JSON.parse(storedUsers));
-      } else {
-        const defaultUsers: UserAccount[] = [
-          {
-            id: 'USR-ADMIN-01',
-            username: 'markov',
-            password: 'markov2573890//',
-            name: 'TSINJO Anderson (Markov)',
-            role: 'admin',
-            phone: '033 51 848 75',
-            email: 'tsinjomarkov0310@gmail.com',
-            matricule: 'KT-2026-001',
-            cin: '101 221 001 450',
-            qualification: 'Ingénieur Électronique & Direction',
-            bloodGroup: 'O+',
-            emergencyContactName: 'Famille Anderson',
-            emergencyContactPhone: '033 51 848 75',
-            active: true,
-            createdDate: '2026-01-01'
-          },
-          {
-            id: 'USR-SEC-02',
-            username: 'secretariat',
-            password: 'sec2026',
-            name: 'Marie Voahirana',
-            role: 'secretariat',
-            phone: '034 56 789 10',
-            email: 'secretariat@krukovtek.mg',
-            matricule: 'KT-2026-002',
-            cin: '101 221 002 890',
-            qualification: 'Gestion Administrative & Facturation',
-            bloodGroup: 'A+',
-            emergencyContactName: 'M. Voahirana',
-            emergencyContactPhone: '034 56 789 11',
-            active: true,
-            createdDate: '2026-01-10'
-          },
-          {
-            id: 'USR-CHEF-03',
-            username: 'chef.hery',
-            password: 'chef2026',
-            name: 'Hery Andriamahazo',
-            role: 'chef_equipe',
-            phone: '033 44 555 66',
-            email: 'hery.chef@krukovtek.mg',
-            matricule: 'KT-2026-003',
-            cin: '101 221 003 771',
-            qualification: 'Chef d\'Équipe Solaire & Électricité',
-            bloodGroup: 'B+',
-            emergencyContactName: 'Épouse Andriamahazo',
-            emergencyContactPhone: '033 44 555 77',
-            active: true,
-            createdDate: '2026-01-15'
-          },
-          {
-            id: 'USR-TERRAIN-04',
-            username: 'jean.terrain',
-            password: 'tech2026',
-            name: 'Jean Rakotomalala',
-            role: 'equipe_terrain',
-            phone: '034 11 222 33',
-            email: 'jean.tech@krukovtek.mg',
-            matricule: 'KT-2026-004',
-            cin: '101 221 004 119',
-            qualification: 'Technicien Réseaux Cisco & Câblage',
-            bloodGroup: 'O+',
-            emergencyContactName: 'Rasoa Rakotomalala',
-            emergencyContactPhone: '034 11 222 99',
-            healthNotes: 'Allergie à la poussière de plâtre',
-            active: true,
-            createdDate: '2026-02-01'
-          },
-          {
-            id: 'USR-EMP-05',
-            username: 'faly.atelier',
-            password: 'emp2026',
-            name: 'Faly Raveloson',
-            role: 'employe',
-            phone: '032 77 888 99',
-            email: 'faly.atelier@krukovtek.mg',
-            matricule: 'KT-2026-005',
-            cin: '101 221 005 332',
-            qualification: 'Technicien Électronique Atelier',
-            bloodGroup: 'AB+',
-            emergencyContactName: 'Frère Raveloson',
-            emergencyContactPhone: '032 77 888 00',
-            active: true,
-            createdDate: '2026-02-15'
-          },
-          {
-            id: 'USR-STG-06',
-            username: 'stagiaire.rado',
-            password: 'stg2026',
-            name: 'Rado Randrianasolo',
-            role: 'stagiaire',
-            phone: '034 99 000 11',
-            email: 'rado.stage@krukovtek.mg',
-            matricule: 'KT-2026-006',
-            cin: '101 221 006 901',
-            qualification: 'Stagiaire Maintenance Solaire & Réseau',
-            bloodGroup: 'O-',
-            emergencyContactName: 'Parent Randrianasolo',
-            emergencyContactPhone: '034 99 000 22',
-            active: true,
-            createdDate: '2026-03-01'
-          }
-        ];
-        setUserAccounts(defaultUsers);
-        localStorage.setItem('krukov_user_accounts', JSON.stringify(defaultUsers));
-      }
-
-      // 3. Access Logs (Audit History)
-      const storedLogs = localStorage.getItem('krukov_access_logs');
-      if (storedLogs) {
-        setAccessLogs(JSON.parse(storedLogs));
-      } else {
-        const now = new Date();
-        const dateStr = now.toISOString().split('T')[0];
-        const defaultLogs: AccessLog[] = [
-          {
-            id: 'LOG-001',
-            userId: 'USR-ADMIN-01',
-            username: 'markov',
-            name: 'TSINJO Anderson (Markov)',
-            role: 'admin',
-            timestamp: `${dateStr}T07:45:00.000Z`,
-            date: dateStr,
-            time: '07:45:00',
-            action: 'login',
-            status: 'success',
-            details: 'Connexion Direction Principale (Antsirabe)'
-          },
-          {
-            id: 'LOG-002',
-            userId: 'USR-CHEF-03',
-            username: 'chef.hery',
-            name: 'Hery Andriamahazo',
-            role: 'chef_equipe',
-            timestamp: `${dateStr}T08:00:10.000Z`,
-            date: dateStr,
-            time: '08:00:10',
-            action: 'pointage',
-            status: 'success',
-            details: 'Prise de poste Chef d\'Équipe Atelier'
-          }
-        ];
-        setAccessLogs(defaultLogs);
-        localStorage.setItem('krukov_access_logs', JSON.stringify(defaultLogs));
-      }
-
-      // 4. Mission Orders
-      const storedMissions = localStorage.getItem('krukov_mission_orders');
-      if (storedMissions) {
-        setMissionOrders(JSON.parse(storedMissions));
-      } else {
-        const dateStr = new Date().toISOString().split('T')[0];
-        const defaultMissions: MissionOrder[] = [
-          {
-            id: 'ODM-2026-001',
-            reference: 'ODM-2026-001',
-            issueDate: dateStr,
-            startDate: dateStr,
-            endDate: dateStr,
-            destination: 'Site Industriel Vatofotsy Antsirabe',
-            clientName: 'Société Madacom',
-            clientContact: '020 44 123 45 (M. Rivo)',
-            clientAddress: 'Zone Industrielle Vatofotsy',
-            objectOfMission: 'Installation baie de brassage réseau Cisco & Raccordement 16 prises RJ45 blindées Cat6',
-            leadTechnicianId: 'USR-CHEF-03',
-            leadTechnicianName: 'Hery Andriamahazo (Chef d\'Équipe)',
-            assignedWorkerIds: ['USR-TERRAIN-04', 'USR-STG-06'],
-            assignedWorkerNames: ['Jean Rakotomalala (Technicien)', 'Rado Randrianasolo (Stagiaire)'],
-            transportMode: 'Véhicule de service Krukov Tek',
-            vehiclePlate: '4521 TAB',
-            allocatedExpenses: 60000,
-            equipmentList: 'Valise Fluke, Pince à sertir, Testeur réseau, Échelles aluminium, Goulottes',
-            specialInstructions: 'Port des chaussures de sécurité et chasubles obligatoire sur le site client.',
-            signedBy: 'TSINJO Anderson — Directeur Général',
-            status: 'en_cours'
-          }
-        ];
-        setMissionOrders(defaultMissions);
-        localStorage.setItem('krukov_mission_orders', JSON.stringify(defaultMissions));
-      }
-
-      // 5. Daily Field Reports
-      const storedReports = localStorage.getItem('krukov_daily_reports');
-      if (storedReports) {
-        setDailyReports(JSON.parse(storedReports));
-      } else {
-        const dateStr = new Date().toISOString().split('T')[0];
-        const defaultReports: DailyFieldReport[] = [
-          {
-            id: 'REP-001',
-            date: dateStr,
-            time: '16:30',
-            workerId: 'USR-TERRAIN-04',
-            workerName: 'Jean Rakotomalala',
-            workerRole: 'equipe_terrain',
-            siteName: 'Chantier Madacom Vatofotsy',
-            clientName: 'Société Madacom',
-            workDoneText: 'Pose complète des chemins de câbles et tirage de 12 câbles Cat6 blindés. Raccordement du panneau de brassage 24 ports.',
-            progressPercent: 85,
-            photos: [],
-            materialsUsed: '2 bobines câble Cat6, 24 connecteurs RJ45, goulottes 40x60',
-            gpsCoordinates: {
-              latitude: -19.8659,
-              longitude: 47.0333,
-              accuracy: 12
-            },
-            createdAt: `${dateStr}T16:30:00.000Z`
-          }
-        ];
-        setDailyReports(defaultReports);
-        localStorage.setItem('krukov_daily_reports', JSON.stringify(defaultReports));
-      }
-
-      // 6. Site Incidents
-      const storedIncidents = localStorage.getItem('krukov_site_incidents');
-      if (storedIncidents) {
-        setSiteIncidents(JSON.parse(storedIncidents));
-      } else {
-        setSiteIncidents([]);
-      }
-
-      // 7. Clients
-      const storedClients = localStorage.getItem('krukov_clients');
-      if (storedClients) {
-        setClients(JSON.parse(storedClients));
-      } else {
-        const defaultClients: Client[] = [
-          {
-            id: 'C-001',
-            name: 'Mina Randriana',
-            email: 'mina.randria@gmail.com',
-            phone: '0345678901',
-            address: 'Vatofotsy Antsirabe, Madagascar',
-          },
-          {
-            id: 'C-002',
-            name: 'Société Madacom',
-            email: 'contact@madacom.mg',
-            phone: '0204412345',
-            address: 'Analakely Antananarivo, Madagascar',
-          }
-        ];
-        setClients(defaultClients);
-        localStorage.setItem('krukov_clients', JSON.stringify(defaultClients));
-      }
-
-      // 8. Invoices
-      const storedInvoices = localStorage.getItem('krukov_invoices');
-      if (storedInvoices) {
-        setInvoices(JSON.parse(storedInvoices));
-      } else {
-        const defaultInvoices: Invoice[] = [
-          {
-            id: 'F2026-001',
-            clientId: 'C-002',
-            clientName: 'Société Madacom',
-            issueDate: '2026-07-10',
-            dueDate: '2026-08-10',
-            totalHT: 450000,
-            totalTTC: 450000,
-            totalVAT: 0,
-            status: 'paid',
-            items: [
-              { id: 'item-1', description: 'Installation de commutateurs réseau Cisco & Câblage Cat6 blindé', unitPriceHT: 450000, quantity: 1, vatRate: 0 }
-            ],
-            notes: 'Paiement reçu par Mvola au 033 51 848 75.'
-          },
-          {
-            id: 'F2026-002',
-            clientId: 'C-001',
-            clientName: 'Mina Randriana',
-            issueDate: '2026-07-12',
-            dueDate: '2026-08-12',
-            totalHT: 1200000,
-            totalTTC: 1200000,
-            totalVAT: 0,
-            status: 'pending',
-            items: [
-              { id: 'item-2', description: 'Étude technique, fourniture et pose kit solaire autoconsommation 3kWp', unitPriceHT: 1200000, quantity: 1, vatRate: 0 }
-            ],
-            notes: 'En attente de règlement mobile money ou virement.'
-          }
-        ];
-        setInvoices(defaultInvoices);
-        localStorage.setItem('krukov_invoices', JSON.stringify(defaultInvoices));
-      }
-
-      // 9. Quotes
-      const storedQuotes = localStorage.getItem('krukov_quotes');
-      if (storedQuotes) {
-        setQuotes(JSON.parse(storedQuotes));
-      } else {
-        const defaultQuotes: Quote[] = [
-          {
-            id: 'D2026-001',
-            clientId: 'C-001',
-            clientName: 'Mina Randriana',
-            issueDate: '2026-07-15',
-            validUntil: '2026-08-15',
-            totalHT: 4800000,
-            totalTTC: 4800000,
-            totalVAT: 0,
-            status: 'sent',
-            items: [
-              { id: 'q-1', description: 'Fourniture & Pose d\'un kit solaire autoconsommation complet 3.0kWp (Panneaux, Onduleur hybride, Batteries Lithium)', unitPriceHT: 4800000, quantity: 1, vatRate: 0 }
-            ],
-            notes: 'Matériel garanti 5 ans, main d\'œuvre technique incluse.'
-          }
-        ];
-        setQuotes(defaultQuotes);
-        localStorage.setItem('krukov_quotes', JSON.stringify(defaultQuotes));
-      }
-
-      // 10. Transactions
-      const storedTransactions = localStorage.getItem('krukov_transactions');
-      if (storedTransactions) {
-        setTransactions(JSON.parse(storedTransactions));
-      } else {
-        const defaultTransactions: Transaction[] = [
-          {
-            id: 'TX-001',
-            date: '2026-07-10',
-            type: 'recette',
-            category: 'service',
-            description: 'Paiement Facture F2026-001 - Madacom',
-            amountHT: 450000,
-            amountTTC: 450000,
-            vatAmount: 0,
-            invoiceId: 'F2026-001',
-            paymentMethod: 'mvola',
-            receiptRef: 'MV-99824'
-          },
-          {
-            id: 'TX-002',
-            date: '2026-07-15',
-            type: 'depense',
-            category: 'achat_materiel',
-            description: 'Achat de bobines câble Ethernet Cat6 et connecteurs blindés',
-            amountHT: 180000,
-            amountTTC: 180000,
-            vatAmount: 0,
-            paymentMethod: 'especes',
-            receiptRef: 'FAC-FOURN-120'
-          }
-        ];
-        setTransactions(defaultTransactions);
-        localStorage.setItem('krukov_transactions', JSON.stringify(defaultTransactions));
-      }
-
-      // 11. Workers
-      const storedWorkers = localStorage.getItem('krukov_workers');
-      if (storedWorkers) {
-        setWorkers(JSON.parse(storedWorkers));
-      } else {
-        const defaultWorkers: Worker[] = [
-          {
-            id: 'WRK-001',
-            name: 'Jean Rakotomalala',
-            role: 'Technicien Réseaux & Télécoms',
-            pinCode: '1234',
-            phone: '034 11 222 33',
-            active: true,
-            joinedDate: '2026-01-15'
-          },
-          {
-            id: 'WRK-002',
-            name: 'Hery Andriamahazo',
-            role: 'Électricien Installateur Solaire',
-            pinCode: '2026',
-            phone: '033 44 555 66',
-            active: true,
-            joinedDate: '2026-02-01'
-          },
-          {
-            id: 'WRK-003',
-            name: 'Faly Raveloson',
-            role: 'Technicien Câblage & Dépannage',
-            pinCode: '7788',
-            phone: '032 77 888 99',
-            active: true,
-            joinedDate: '2026-03-10'
-          }
-        ];
-        setWorkers(defaultWorkers);
-        localStorage.setItem('krukov_workers', JSON.stringify(defaultWorkers));
-      }
-
-      // 12. Time Punches
-      const storedPunches = localStorage.getItem('krukov_time_punches');
-      if (storedPunches) {
-        setTimePunches(JSON.parse(storedPunches));
-      } else {
-        const now = new Date();
-        const dateStr = now.toISOString().split('T')[0];
-        const defaultPunches: TimePunch[] = [
-          {
-            id: 'PCH-001',
-            workerId: 'USR-TERRAIN-04',
-            workerName: 'Jean Rakotomalala',
-            type: 'arrivee',
-            date: dateStr,
-            time: '07:58:12',
-            isoTimestamp: `${dateStr}T07:58:12.000Z`,
-            siteLocation: 'Atelier Principal Antsirabe',
-            taskNote: 'Préparation du matériel réseau et testeurs',
-            immutableHash: 'KT-SEAL-89B4C210-PRO'
-          },
-          {
-            id: 'PCH-002',
-            workerId: 'USR-CHEF-03',
-            workerName: 'Hery Andriamahazo',
-            type: 'chantier',
-            date: dateStr,
-            time: '08:30:45',
-            isoTimestamp: `${dateStr}T08:30:45.000Z`,
-            siteLocation: 'Chantier Solaire Vatofotsy',
-            taskNote: 'Fixation des rails de montage et passage câbles DC',
-            immutableHash: 'KT-SEAL-77F1A990-SEC'
-          }
-        ];
-        setTimePunches(defaultPunches);
-        localStorage.setItem('krukov_time_punches', JSON.stringify(defaultPunches));
-      }
-
-      // 10. Salary Payments
-      const storedSalaryPayments = localStorage.getItem('krukov_salary_payments');
-      if (storedSalaryPayments) {
-        setSalaryPayments(JSON.parse(storedSalaryPayments));
-      }
-
-    } catch (err) {
-      console.error('Failed to load database', err);
-    } finally {
-      setIsLoadingData(false);
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime);
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.36);
+    } catch {
+      // ignore audio autoplay restriction
     }
   }, []);
 
-  // System Access Logger Function
-  const logAccessEvent = async (
-    user: UserAccount | { username: string; name: string; role: string; id?: string },
-    action: AccessLog['action'],
-    status: AccessLog['status'],
-    details?: string
-  ) => {
-    const now = new Date();
-    const newLog: AccessLog = {
-      id: `LOG-${Date.now().toString().slice(-6)}`,
-      userId: user.id,
-      username: user.username,
-      name: user.name,
-      role: user.role,
-      timestamp: now.toISOString(),
-      date: now.toISOString().split('T')[0],
-      time: now.toLocaleTimeString('fr-FR'),
-      action,
-      status,
-      details
-    };
+  const verifyAuthStatus = useCallback(async () => {
+    setAuthCheckError('');
+    try {
+      const status = await api.getAuthStatus();
+      setNeedsSetup(status.needsSetup);
+      if (status.authenticated && status.user) {
+        setCurrentUser(status.user);
+      } else {
+        setCurrentUser(null);
+      }
+    } catch (err) {
+      console.error('Erreur verification session:', err);
+      setAuthCheckError('Connexion au serveur en cours de rétablissement. Veuillez réessayer.');
+    } finally {
+      setIsCheckingAuth(false);
+    }
+  }, []);
 
-    const updated = [newLog, ...accessLogs];
-    setAccessLogs(updated);
-    localStorage.setItem('krukov_access_logs', JSON.stringify(updated));
+  // Load full application state from server database
+  const loadBootstrapData = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingData(true);
+    try {
+      const data = await api.getBootstrap();
+      setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+      setCapital(data.capital ?? 0);
+      setUserAccounts(data.userAccounts || []);
+      setClients(data.clients || []);
+      setInvoices(data.invoices || []);
+      setQuotes(data.quotes || []);
+      setTransactions(data.transactions || []);
+      setMissionOrders(data.missionOrders || []);
+      setDailyReports(data.dailyReports || []);
+      setSiteIncidents(data.siteIncidents || []);
+      setTimePunches(data.timePunches || []);
+      setSalaryPayments(data.salaryPayments || []);
+      setWageConfigs(data.wageConfigs || []);
+      setAccessLogs(data.accessLogs || []);
+      setChatChannels(data.chatChannels || []);
+      setChatMessages(data.chatMessages || []);
+      setDocuments(data.documents || []);
+      setWhatsappConfig(data.whatsappConfig || DEFAULT_WHATSAPP_CONFIG);
+      setWhatsappLogs(data.whatsappLogs || []);
+    } catch (err) {
+      console.error('Erreur chargement bootstrap:', err);
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthToken(null);
+        setCurrentUser(null);
+        await verifyAuthStatus();
+      }
+    } finally {
+      if (!silent) setIsLoadingData(false);
+    }
+  }, [verifyAuthStatus]);
+
+  // Check initial authentication status on mount
+  useEffect(() => {
+    void verifyAuthStatus();
+  }, [verifyAuthStatus]);
+
+  // Fetch bootstrap data on login
+  useEffect(() => {
+    if (currentUser?.id) {
+      void loadBootstrapData(false);
+    }
+  }, [currentUser?.id, loadBootstrapData]);
+
+  // Adjust initial active tab based on user role when currentUser logs in
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.role === 'admin') {
+      setActiveTab('dashboard');
+    } else if (currentUser.role === 'secretariat') {
+      setActiveTab('invoices');
+    } else if (currentUser.role === 'chef_equipe') {
+      setActiveTab('quotes');
+    } else if (currentUser.role === 'equipe_terrain') {
+      setActiveTab('reports');
+    } else {
+      setActiveTab('pointage');
+    }
+  }, [currentUser?.id]);
+
+  // Load Terminal Roster when entering standalone Borne de Pointage while logged out
+  useEffect(() => {
+    if (!isWorkerTerminalMode || currentUser) return;
+    (async () => {
+      try {
+        const res = await api.getTerminalRoster();
+        setTerminalCompanyName(res.companyName || 'Krukov Tek Antsirabe');
+        setTerminalWorkers(
+          res.workers.map((w) => ({
+            id: w.id,
+            name: w.name,
+            role: w.role,
+            pinCode: '',
+            active: w.active,
+            joinedDate: new Date().toISOString().split('T')[0],
+          }))
+        );
+      } catch (err) {
+        console.error('Erreur chargement borne pointage:', err);
+      }
+    })();
+  }, [isWorkerTerminalMode, currentUser]);
+
+  // Real-time WebSocket & WebRTC Sync
+  const refreshDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleWsMessageReceived = useCallback(
+    (msg: ChatMessage) => {
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev, msg];
+      });
+
+      if (currentUser && msg.senderId !== currentUser.id) {
+        if (!floatingChatOpenRef.current && activeTabRef.current !== 'chat') {
+          setUnreadChatCount((prev) => prev + 1);
+          playNotificationChime();
+          const ch = channelsRef.current.find((c) => c.id === msg.channelId);
+          const channelName = ch ? ch.name : msg.channelId.startsWith('dm_') ? 'Message Privé' : `# ${msg.channelId}`;
+          setActiveChatNotification({ message: msg, channelName });
+        }
+      }
+    },
+    [currentUser, playNotificationChime]
+  );
+
+  const handleWsChannelCreated = useCallback((channel: ChatChannel) => {
+    setChatChannels((prev) => {
+      if (prev.some((c) => c.id === channel.id)) return prev;
+      return [...prev, channel];
+    });
+  }, []);
+
+  const handleWsDataChanged = useCallback(
+    (entity: string) => {
+      if (entity === 'chat_message' || entity === 'chat_channel') return;
+      if (refreshDebounceRef.current) clearTimeout(refreshDebounceRef.current);
+      refreshDebounceRef.current = setTimeout(() => {
+        void loadBootstrapData(true);
+      }, 350);
+    },
+    [loadBootstrapData]
+  );
+
+  const {
+    wsStatus,
+    onlineUserIds,
+    activeCall,
+    incomingCall,
+    localStream,
+    remoteStream,
+    startCall,
+    acceptIncomingCall,
+    rejectIncomingCall,
+    endCall,
+    toggleMute,
+    toggleSpeaker,
+    toggleVideo,
+  } = useRealtimeComms({
+    currentUser,
+    onMessageReceived: handleWsMessageReceived,
+    onChannelCreated: handleWsChannelCreated,
+    onDataChanged: handleWsDataChanged,
+  });
+
+  // Close drawer on Escape key and lock body scroll when open
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isDrawerOpen) {
+        setIsDrawerOpen(false);
+      }
+    };
+    if (isDrawerOpen) {
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', handleKeyDown);
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDrawerOpen]);
+
+  // First-Run Admin Setup Submit
+  const handleSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupError('');
+    if (!setupUsername.trim() || !setupName.trim() || setupPassword.length < 6) {
+      setSetupError('Veuillez saisir un identifiant, un nom complet et un mot de passe (min. 6 caractères).');
+      return;
+    }
+    setIsSettingUp(true);
+    try {
+      const res = await api.setupAdmin({
+        username: setupUsername.trim(),
+        password: setupPassword,
+        name: setupName.trim(),
+        email: setupEmail.trim() || undefined,
+        phone: setupPhone.trim() || undefined,
+      });
+      setNeedsSetup(false);
+      setCurrentUser(res.user);
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Erreur lors de la création du compte administrateur.');
+    } finally {
+      setIsSettingUp(false);
+    }
   };
 
-  // Multi-Role Unified Login Submit
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // Multi-Role Login Submit
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoggingIn(true);
     setLoginError('');
-
-    setTimeout(() => {
-      const inputUsername = username.trim().toLowerCase();
-      const inputPassword = password.trim();
-
-      const user = userAccounts.find(u => 
-        (u.username.toLowerCase() === inputUsername || 
-         (u.matricule && u.matricule.toLowerCase() === inputUsername) ||
-         (u.email && u.email.toLowerCase() === inputUsername)) && 
-        u.password === inputPassword
-      );
-
-      if (user) {
-        if (!user.active) {
-          setLoginError('Ce compte a été suspendu ou désactivé par la Direction.');
-          logAccessEvent(user, 'login', 'failed', 'Tentative sur compte inactif');
-          setIsLoggingIn(false);
-          return;
-        }
-
-        setCurrentUser(user);
-        localStorage.setItem('krukov_current_user', JSON.stringify(user));
-        logAccessEvent(user, 'login', 'success', `Connexion sécurisée - Profil : ${user.role}`);
-      } else {
-        setLoginError('Identifiant (Login / Matricule) ou mot de passe incorrect.');
-        logAccessEvent(
-          { username: inputUsername || 'inconnu', name: 'Tentative Échouée', role: 'inconnu' },
-          'login',
-          'failed',
-          `Échec d'authentification pour @${inputUsername}`
-        );
+    try {
+      const res = await api.login(username.trim(), password);
+      setCurrentUser(res.user);
+      setPassword('');
+    } catch (err) {
+      if (err instanceof ApiError && err.needsSetup) {
+        setNeedsSetup(true);
+        setLoginError('');
+        return;
       }
+      setLoginError(err instanceof Error ? err.message : 'Identifiant ou mot de passe incorrect.');
+    } finally {
       setIsLoggingIn(false);
-    }, 300);
+    }
   };
 
-  const handleLogout = () => {
-    if (currentUser) {
-      logAccessEvent(currentUser, 'logout', 'success', 'Déconnexion manuelle');
-    }
+  const handleLogout = async () => {
+    endCall();
+    await api.logout();
     setCurrentUser(null);
     setIsWorkerTerminalMode(false);
-    localStorage.removeItem('krukov_current_user');
-  };
-
-  // Database handlers
-  const handleSaveSettings = async (newSettings: CompanySettings) => {
-    setSettings(newSettings);
-    localStorage.setItem('krukov_settings', JSON.stringify(newSettings));
-  };
-
-  const handleAddClient = async (client: Client) => {
-    const updated = [...clients, client];
-    setClients(updated);
-    localStorage.setItem('krukov_clients', JSON.stringify(updated));
-  };
-
-  const handleUpdateClient = async (client: Client) => {
-    const updated = clients.map(c => c.id === client.id ? client : c);
-    setClients(updated);
-    localStorage.setItem('krukov_clients', JSON.stringify(updated));
-  };
-
-  const handleAddInvoice = async (invoice: Invoice) => {
-    const updated = [...invoices, invoice];
-    setInvoices(updated);
-    localStorage.setItem('krukov_invoices', JSON.stringify(updated));
-  };
-
-  const handleUpdateInvoice = async (invoice: Invoice) => {
-    const updated = invoices.map(i => i.id === invoice.id ? invoice : i);
-    setInvoices(updated);
-    localStorage.setItem('krukov_invoices', JSON.stringify(updated));
-  };
-
-  const handleAddQuote = async (quote: Quote) => {
-    const updated = [...quotes, quote];
-    setQuotes(updated);
-    localStorage.setItem('krukov_quotes', JSON.stringify(updated));
-  };
-
-  const handleUpdateQuote = async (quote: Quote) => {
-    const updated = quotes.map(q => q.id === quote.id ? quote : q);
-    setQuotes(updated);
-    localStorage.setItem('krukov_quotes', JSON.stringify(updated));
-  };
-
-  const handleAddTransaction = async (transaction: Transaction) => {
-    const updated = [...transactions, transaction];
-    setTransactions(updated);
-    localStorage.setItem('krukov_transactions', JSON.stringify(updated));
-  };
-
-  const handleDeleteTransaction = async (txId: string) => {
-    const updated = transactions.filter(t => t.id !== txId);
-    setTransactions(updated);
-    localStorage.setItem('krukov_transactions', JSON.stringify(updated));
-  };
-
-  const handleAddPunch = async (punch: TimePunch) => {
-    const updated = [...timePunches, punch];
-    setTimePunches(updated);
-    localStorage.setItem('krukov_time_punches', JSON.stringify(updated));
-
-    // Also log to access logs
-    if (currentUser) {
-      logAccessEvent(currentUser, 'pointage', 'success', `Pointage ${punch.type} au ${punch.siteLocation}`);
-    }
-  };
-
-  const handleAddWorker = async (worker: Worker) => {
-    const updated = [...workers, worker];
-    setWorkers(updated);
-    localStorage.setItem('krukov_workers', JSON.stringify(updated));
-  };
-
-  const handleToggleWorkerActive = async (workerId: string) => {
-    const updated = workers.map(w => w.id === workerId ? { ...w, active: !w.active } : w);
-    setWorkers(updated);
-    localStorage.setItem('krukov_workers', JSON.stringify(updated));
-  };
-
-  // User Account Management handlers (ADMIN ONLY) & Worker Synchronization
-  const handleAddUserAccount = async (account: UserAccount) => {
-    // 1. Add/Update in userAccounts state
-    const cleanUsername = account.username.trim().toLowerCase();
-    const cleanMatricule = account.matricule.trim().toUpperCase();
-
-    const existingIndex = userAccounts.findIndex(u => 
-      u.id === account.id || 
-      u.username.toLowerCase() === cleanUsername || 
-      u.matricule.toUpperCase() === cleanMatricule
-    );
-
-    let updatedAccounts: UserAccount[];
-    if (existingIndex >= 0) {
-      updatedAccounts = userAccounts.map((u, i) => i === existingIndex ? account : u);
-    } else {
-      updatedAccounts = [...userAccounts, account];
-    }
-    setUserAccounts(updatedAccounts);
-    localStorage.setItem('krukov_user_accounts', JSON.stringify(updatedAccounts));
-
-    // 2. Synchronize with workers roster for time tracking & team management
-    const existingWorkerIndex = workers.findIndex(w => 
-      w.id === account.id || 
-      w.name.toLowerCase() === account.name.toLowerCase()
-    );
-    let updatedWorkers: Worker[];
-    if (existingWorkerIndex >= 0) {
-      updatedWorkers = workers.map((w, i) => i === existingWorkerIndex ? {
-        ...w,
-        id: account.id,
-        name: account.name,
-        role: account.role,
-        pinCode: account.password,
-        phone: account.phone,
-        active: account.active
-      } : w);
-    } else {
-      const newWorker: Worker = {
-        id: account.id,
-        name: account.name,
-        role: account.role,
-        pinCode: account.password,
-        phone: account.phone,
-        active: account.active,
-        joinedDate: account.createdDate || new Date().toISOString().split('T')[0]
-      };
-      updatedWorkers = [...workers, newWorker];
-    }
-    setWorkers(updatedWorkers);
-    localStorage.setItem('krukov_workers', JSON.stringify(updatedWorkers));
-
-    if (currentUser) {
-      logAccessEvent(currentUser, 'creation_compte', 'success', `Création du compte @${account.username} (${account.name} - ${account.role})`);
-    }
-  };
-
-  const handleUpdateUserAccount = async (account: UserAccount) => {
-    const oldAccount = userAccounts.find(u => u.id === account.id);
-
-    const updated = userAccounts.map(u => u.id === account.id ? account : u);
-    setUserAccounts(updated);
-    localStorage.setItem('krukov_user_accounts', JSON.stringify(updated));
-
-    // Synchronize current session if the logged in user was modified
-    if (currentUser && (currentUser.id === account.id || (oldAccount && currentUser.username.toLowerCase() === oldAccount.username.toLowerCase()))) {
-      const updatedCurrentUser = { ...currentUser, ...account };
-      setCurrentUser(updatedCurrentUser);
-      localStorage.setItem('krukov_current_user', JSON.stringify(updatedCurrentUser));
-    }
-
-    // Synchronize workers roster
-    let workerFound = false;
-    const updatedWorkers = workers.map(w => {
-      const isMatch = w.id === account.id || 
-        (oldAccount && w.name.toLowerCase() === oldAccount.name.toLowerCase()) || 
-        w.name.toLowerCase() === account.name.toLowerCase();
-      
-      if (isMatch) {
-        workerFound = true;
-        return {
-          ...w,
-          id: account.id,
-          name: account.name,
-          role: account.role,
-          pinCode: account.password,
-          phone: account.phone,
-          active: account.active
-        };
-      }
-      return w;
-    });
-
-    if (!workerFound) {
-      updatedWorkers.push({
-        id: account.id,
-        name: account.name,
-        role: account.role,
-        pinCode: account.password,
-        phone: account.phone,
-        active: account.active,
-        joinedDate: account.createdDate || new Date().toISOString().split('T')[0]
-      });
-    }
-
-    setWorkers(updatedWorkers);
-    localStorage.setItem('krukov_workers', JSON.stringify(updatedWorkers));
-
-    if (currentUser) {
-      logAccessEvent(currentUser, 'creation_compte', 'success', `Mise à jour du profil @${account.username} (${account.name})`);
-    }
-  };
-
-  const handleToggleUserActive = async (userId: string) => {
-    let toggledState = true;
-    let targetName = '';
-    let targetUsername = '';
-
-    const updated = userAccounts.map(u => {
-      if (u.id === userId) {
-        toggledState = !u.active;
-        targetName = u.name;
-        targetUsername = u.username;
-        return { ...u, active: !u.active };
-      }
-      return u;
-    });
-    setUserAccounts(updated);
-    localStorage.setItem('krukov_user_accounts', JSON.stringify(updated));
-
-    // Also synchronize worker active state
-    const updatedWorkers = workers.map(w => {
-      if (w.id === userId || (targetName && w.name.toLowerCase() === targetName.toLowerCase())) {
-        return { ...w, active: toggledState };
-      }
-      return w;
-    });
-    setWorkers(updatedWorkers);
-    localStorage.setItem('krukov_workers', JSON.stringify(updatedWorkers));
-
-    if (currentUser && currentUser.id === userId) {
-      const updatedCurr = { ...currentUser, active: toggledState };
-      setCurrentUser(updatedCurr);
-      localStorage.setItem('krukov_current_user', JSON.stringify(updatedCurr));
-    }
-
-    if (currentUser) {
-      logAccessEvent(
-        currentUser,
-        'creation_compte',
-        'success',
-        `Compte @${targetUsername || userId} basculé en : ${toggledState ? 'Actif' : 'Désactivé'}`
-      );
-    }
-  };
-
-  const handleDeleteUserAccount = async (userId: string) => {
-    const targetUser = userAccounts.find(u => u.id === userId);
-    if (!targetUser) return;
-
-    const updatedAccounts = userAccounts.filter(u => u.id !== userId);
-    setUserAccounts(updatedAccounts);
-    localStorage.setItem('krukov_user_accounts', JSON.stringify(updatedAccounts));
-
-    // Deactivate or remove from workers
-    const updatedWorkers = workers.filter(w => w.id !== userId && w.name.toLowerCase() !== targetUser.name.toLowerCase());
-    setWorkers(updatedWorkers);
-    localStorage.setItem('krukov_workers', JSON.stringify(updatedWorkers));
-
-    if (currentUser) {
-      logAccessEvent(currentUser, 'creation_compte', 'success', `Suppression du compte @${targetUser.username} (${targetUser.name})`);
-    }
-  };
-
-  // Automatic Regulatory Archive Service (+2 ans)
-  const runAutoArchive = async (years: number = 2): Promise<AutoArchiveResult> => {
-    const cutoff = getArchiveCutoffDate(years);
-    const nowStr = new Date().toISOString();
-    let invoicesArchivedCount = 0;
-    let quotesArchivedCount = 0;
-
-    // 1. Process invoices older than cutoff
-    const updatedInvoices = invoices.map(inv => {
-      if (!inv.archived && isOlderThanYears(inv.issueDate, years)) {
-        invoicesArchivedCount++;
-        const historyEntry = {
-          timestamp: nowStr,
-          date: nowStr.split('T')[0],
-          time: new Date().toLocaleTimeString('fr-FR'),
-          action: 'auto_archive',
-          note: `Archivage automatique de performance (+${years} ans - émis le ${inv.issueDate})`,
-          author: currentUser ? currentUser.name : 'Système Automatique'
-        };
-        return {
-          ...inv,
-          archived: true,
-          history: [...(inv.history || []), historyEntry]
-        };
-      }
-      return inv;
-    });
-
-    // 2. Process quotes older than cutoff
-    const updatedQuotes = quotes.map(q => {
-      if (!q.archived && isOlderThanYears(q.issueDate, years)) {
-        quotesArchivedCount++;
-        const historyEntry = {
-          timestamp: nowStr,
-          date: nowStr.split('T')[0],
-          time: new Date().toLocaleTimeString('fr-FR'),
-          action: 'auto_archive',
-          note: `Archivage automatique de performance (+${years} ans - émis le ${q.issueDate})`,
-          author: currentUser ? currentUser.name : 'Système Automatique'
-        };
-        return {
-          ...q,
-          archived: true,
-          history: [...(q.history || []), historyEntry]
-        };
-      }
-      return q;
-    });
-
-    if (invoicesArchivedCount > 0) {
-      setInvoices(updatedInvoices);
-      localStorage.setItem('krukov_invoices', JSON.stringify(updatedInvoices));
-    }
-
-    if (quotesArchivedCount > 0) {
-      setQuotes(updatedQuotes);
-      localStorage.setItem('krukov_quotes', JSON.stringify(updatedQuotes));
-    }
-
-    // 3. Update Settings execution stamp
-    const updatedSettings: CompanySettings = {
-      ...settings,
-      lastAutoArchiveDate: nowStr
-    };
-    setSettings(updatedSettings);
-    localStorage.setItem('krukov_settings', JSON.stringify(updatedSettings));
-
-    return {
-      invoicesArchived: invoicesArchivedCount,
-      quotesArchived: quotesArchivedCount,
-      archivedInvoices: invoicesArchivedCount,
-      archivedQuotes: quotesArchivedCount,
-      totalInvoicesCount: updatedInvoices.length,
-      totalQuotesCount: updatedQuotes.length,
-      executionTimestamp: new Date().toLocaleTimeString('fr-FR'),
-      cutoffDate: cutoff
-    };
-  };
-
-  // Mission Orders handlers
-  const handleAddMissionOrder = async (order: MissionOrder) => {
-    const updated = [order, ...missionOrders];
-    setMissionOrders(updated);
-    localStorage.setItem('krukov_mission_orders', JSON.stringify(updated));
-    if (currentUser) {
-      logAccessEvent(currentUser, 'ordre_mission', 'success', `Émission Ordre de Mission ${order.reference} pour ${order.clientName}`);
-    }
-  };
-
-  const handleUpdateMissionOrderStatus = async (orderId: string, status: 'en_cours' | 'cloture' | 'annule') => {
-    const updated = missionOrders.map(o => o.id === orderId ? { ...o, status } : o);
-    setMissionOrders(updated);
-    localStorage.setItem('krukov_mission_orders', JSON.stringify(updated));
-  };
-
-  // Field Reports and Incidents Handlers
-  const handleAddDailyReport = async (report: DailyFieldReport) => {
-    const updated = [report, ...dailyReports];
-    setDailyReports(updated);
-    localStorage.setItem('krukov_daily_reports', JSON.stringify(updated));
-    if (currentUser) {
-      logAccessEvent(currentUser, 'rapport_chantier', 'success', `Rapport terrain soumis pour ${report.siteName}`);
-    }
-  };
-
-  const handleAddSiteIncident = async (incident: SiteIncidentReport) => {
-    const updated = [incident, ...siteIncidents];
-    setSiteIncidents(updated);
-    localStorage.setItem('krukov_site_incidents', JSON.stringify(updated));
-    if (currentUser) {
-      logAccessEvent(currentUser, 'incident_signale', 'success', `Signalement incident (${incident.severity}) sur ${incident.siteName}`);
-    }
-  };
-
-  const handleUpdateIncidentStatus = async (incidentId: string, status: 'en_cours' | 'resolu', resolutionNotes?: string) => {
-    const resolvedBy = currentUser ? currentUser.name : 'Direction Krukov Tek';
-    const updated = siteIncidents.map(inc => inc.id === incidentId ? {
-      ...inc,
-      status,
-      resolutionNotes: resolutionNotes || inc.resolutionNotes,
-      resolvedAt: status === 'resolu' ? new Date().toISOString() : inc.resolvedAt,
-      resolvedBy: status === 'resolu' ? resolvedBy : inc.resolvedBy
-    } : inc);
-    setSiteIncidents(updated);
-    localStorage.setItem('krukov_site_incidents', JSON.stringify(updated));
-  };
-
-  // Worker Rates & Salary Payments Handlers
-  const handleUpdateWorkerRate = async (
-    userId: string, 
-    rates: { hourlyRate?: number; dailyRate?: number; rateType?: 'horaire' | 'journalier' | 'mensuel'; monthlyBaseSalary?: number }
-  ) => {
-    const updated = userAccounts.map(u => u.id === userId ? { ...u, ...rates } : u);
-    setUserAccounts(updated);
-    localStorage.setItem('krukov_user_accounts', JSON.stringify(updated));
-    if (currentUser) {
-      logAccessEvent(currentUser, 'comptes_utilisateurs', 'success', `Ajustement barème salaire pour collaborateur ${userId}`);
-    }
-  };
-
-  const handleAddSalaryPayment = async (payment: WorkerSalaryPayment) => {
-    const updated = [payment, ...salaryPayments];
-    setSalaryPayments(updated);
-    localStorage.setItem('krukov_salary_payments', JSON.stringify(updated));
-    if (currentUser) {
-      logAccessEvent(currentUser, 'comptes_utilisateurs', 'success', `Versement salaire / acompte ${payment.id} de ${payment.amount} Ar pour ${payment.workerName}`);
-    }
-  };
-
-  const handleSaveCapital = (val: number) => {
-    setCapital(val);
-    localStorage.setItem('krukov_capital', val.toString());
-  };
-
-  const handleResetAllData = () => {
+    setUserAccounts([]);
     setClients([]);
     setInvoices([]);
     setQuotes([]);
     setTransactions([]);
-    setCapital(0);
-    localStorage.removeItem('krukov_clients');
-    localStorage.removeItem('krukov_invoices');
-    localStorage.removeItem('krukov_quotes');
-    localStorage.removeItem('krukov_transactions');
-    localStorage.setItem('krukov_capital', '0');
+    setMissionOrders([]);
+    setDailyReports([]);
+    setSiteIncidents([]);
+    setTimePunches([]);
+    setSalaryPayments([]);
+    setWageConfigs([]);
+    setAccessLogs([]);
+    setChatChannels([]);
+    setChatMessages([]);
+    setDocuments([]);
   };
 
-  const handleImportData = (data: { clients: Client[]; invoices: Invoice[]; quotes: Quote[]; transactions: Transaction[]; capital: number }) => {
-    setClients(data.clients);
-    setInvoices(data.invoices);
-    setQuotes(data.quotes);
-    setTransactions(data.transactions);
-    setCapital(data.capital);
+  // Derive active workers roster from userAccounts for authenticated Time Tracking
+  const workersRoster: Worker[] = userAccounts.map((u) => ({
+    id: u.id,
+    name: u.name,
+    role: u.qualification || u.role,
+    pinCode: '',
+    phone: u.phone,
+    active: u.active,
+    joinedDate: u.createdDate || new Date().toISOString().split('T')[0],
+  }));
 
-    localStorage.setItem('krukov_clients', JSON.stringify(data.clients));
-    localStorage.setItem('krukov_invoices', JSON.stringify(data.invoices));
-    localStorage.setItem('krukov_quotes', JSON.stringify(data.quotes));
-    localStorage.setItem('krukov_transactions', JSON.stringify(data.transactions));
-    localStorage.setItem('krukov_capital', data.capital.toString());
+  // CRUD Handlers backed by SQLite REST API
+  const handleSaveSettings = async (newSettings: CompanySettings) => {
+    const res = await api.saveSettings(newSettings, capital);
+    setSettings({ ...DEFAULT_SETTINGS, ...res.settings });
+  };
+
+  const handleSaveCapital = async (val: number) => {
+    setCapital(val);
+    await api.saveSettings(settings, val);
+  };
+
+  const handleAddClient = async (client: Client) => {
+    const res = await api.createClient(client);
+    setClients((prev) => [res.client, ...prev.filter((c) => c.id !== res.client.id)]);
+  };
+
+  const handleUpdateClient = async (client: Client) => {
+    const res = await api.updateClient(client);
+    setClients((prev) => prev.map((c) => (c.id === res.client.id ? res.client : c)));
+  };
+
+  const handleAddInvoice = async (invoice: Invoice) => {
+    const res = await api.createInvoice(invoice);
+    setInvoices((prev) => [res.invoice, ...prev.filter((i) => i.id !== res.invoice.id)]);
+  };
+
+  const handleUpdateInvoice = async (invoice: Invoice) => {
+    const res = await api.updateInvoice(invoice);
+    setInvoices((prev) => prev.map((i) => (i.id === res.invoice.id ? res.invoice : i)));
+  };
+
+  const handleAddQuote = async (quote: Quote) => {
+    const res = await api.createQuote(quote);
+    setQuotes((prev) => [res.quote, ...prev.filter((q) => q.id !== res.quote.id)]);
+  };
+
+  const handleUpdateQuote = async (quote: Quote) => {
+    const res = await api.updateQuote(quote);
+    setQuotes((prev) => prev.map((q) => (q.id === res.quote.id ? res.quote : q)));
+  };
+
+  const handleAddTransaction = async (transaction: Transaction) => {
+    const res = await api.createTransaction(transaction);
+    setTransactions((prev) => [res.transaction, ...prev.filter((t) => t.id !== res.transaction.id)]);
+  };
+
+  const handleDeleteTransaction = async (txId: string) => {
+    await api.deleteTransaction(txId);
+    setTransactions((prev) => prev.filter((t) => t.id !== txId));
   };
 
   const handleTriggerPaymentLogged = async (invoice: Invoice, paymentMethod: string) => {
@@ -1121,37 +512,243 @@ export default function App() {
       amountTTC: invoice.totalTTC,
       vatAmount: invoice.totalVAT,
       invoiceId: invoice.id,
-      paymentMethod: paymentMethod as any,
-      receiptRef: `FAC-${invoice.id}`
+      paymentMethod: paymentMethod as Transaction['paymentMethod'],
+      receiptRef: `FAC-${invoice.id}`,
     };
-
     await handleAddTransaction(tx);
   };
 
-  // Helper for Role Display Label
-  const getRoleBadgeLabel = (role: UserRole) => {
-    switch (role) {
-      case 'admin': return 'Directeur / Administrateur';
-      case 'secretariat': return 'Secrétariat';
-      case 'chef_equipe': return 'Chef d\'Équipe';
-      case 'equipe_terrain': return 'Équipe Terrain';
-      case 'employe': return 'Employé Atelier';
-      case 'stagiaire': return 'Stagiaire';
-      default: return role;
+  const handleAddMissionOrder = async (order: MissionOrder) => {
+    const res = await api.createMission(order);
+    setMissionOrders((prev) => [res.mission, ...prev.filter((m) => m.id !== res.mission.id)]);
+  };
+
+  const handleUpdateMissionOrderStatus = async (orderId: string, status: 'en_cours' | 'cloture' | 'annule') => {
+    const res = await api.updateMissionStatus(orderId, status);
+    setMissionOrders((prev) => prev.map((o) => (o.id === orderId ? res.mission : o)));
+  };
+
+  const handleAddDailyReport = async (report: DailyFieldReport) => {
+    const res = await api.createDailyReport(report);
+    setDailyReports((prev) => [res.report, ...prev.filter((r) => r.id !== res.report.id)]);
+  };
+
+  const handleAddSiteIncident = async (incident: SiteIncidentReport) => {
+    const res = await api.createIncident(incident);
+    setSiteIncidents((prev) => [res.incident, ...prev.filter((i) => i.id !== res.incident.id)]);
+  };
+
+  const handleUpdateIncidentStatus = async (
+    incidentId: string,
+    status: 'en_cours' | 'resolu',
+    resolutionNotes?: string
+  ) => {
+    const res = await api.updateIncidentStatus(incidentId, status, resolutionNotes);
+    setSiteIncidents((prev) => prev.map((inc) => (inc.id === incidentId ? res.incident : inc)));
+  };
+
+  const handleAddPunch = async (punch: TimePunch) => {
+    const res = await api.createPunch(punch);
+    setTimePunches((prev) => [res.punch, ...prev.filter((p) => p.id !== res.punch.id)]);
+  };
+
+  const handleAddUserAccount = async (account: UserAccount) => {
+    const res = await api.createUser(account);
+    setUserAccounts((prev) => [res.user, ...prev.filter((u) => u.id !== res.user.id)]);
+  };
+
+  const handleUpdateUserAccount = async (account: UserAccount) => {
+    const res = await api.updateUser(account.id, account);
+    setUserAccounts((prev) => prev.map((u) => (u.id === res.user.id ? res.user : u)));
+    if (currentUser && currentUser.id === res.user.id) {
+      setCurrentUser(res.user);
     }
   };
 
-  // Quick fill helper on login screen
-  const handleQuickLogin = (u: string, p: string) => {
-    setUsername(u);
-    setPassword(p);
+  const handleToggleUserActive = async (userId: string) => {
+    const res = await api.toggleUserActive(userId);
+    setUserAccounts((prev) => prev.map((u) => (u.id === res.user.id ? res.user : u)));
   };
 
-  // Count active incidents
-  const unresolvedIncidentsCount = siteIncidents.filter(i => i.status === 'ouvert').length;
+  const handleDeleteUserAccount = async (userId: string) => {
+    await api.deleteUser(userId);
+    setUserAccounts((prev) => prev.filter((u) => u.id !== userId));
+  };
 
-  // Standalone Worker Punch Terminal Mode View
-  if (isWorkerTerminalMode) {
+  const handleUpdateWorkerRate = async (
+    userId: string,
+    rates: {
+      hourlyRate?: number;
+      dailyRate?: number;
+      rateType?: 'horaire' | 'journalier' | 'mensuel';
+      monthlyBaseSalary?: number;
+    }
+  ) => {
+    const existing = userAccounts.find((u) => u.id === userId);
+    if (!existing) return;
+    const res = await api.updateUser(userId, { ...existing, ...rates, password: '' });
+    setUserAccounts((prev) => prev.map((u) => (u.id === res.user.id ? res.user : u)));
+  };
+
+  const handleAddSalaryPayment = async (payment: WorkerSalaryPayment) => {
+    const res = await api.createSalaryPayment(payment);
+    setSalaryPayments((prev) => [res.payment, ...prev.filter((p) => p.id !== res.payment.id)]);
+  };
+
+  const handleSaveWageConfig = async (cfg: MonthlyWageConfig) => {
+    await api.saveWageConfig(cfg);
+    setWageConfigs((prev) => {
+      const idx = prev.findIndex((c) => c.monthKey === cfg.monthKey);
+      if (idx >= 0) return prev.map((c, i) => (i === idx ? cfg : c));
+      return [cfg, ...prev];
+    });
+  };
+
+  const handleCreateChannel = async (channel: ChatChannel) => {
+    const res = await api.createChannel(channel);
+    setChatChannels((prev) => {
+      if (prev.some((c) => c.id === res.channel.id)) return prev;
+      return [...prev, res.channel];
+    });
+  };
+
+  const handleSendChatMessage = async (msg: Partial<ChatMessage>) => {
+    const res = await api.sendChatMessage(msg);
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === res.message.id)) return prev;
+      return [...prev, res.message];
+    });
+  };
+
+  const handleSaveWhatsAppConfig = async (cfg: WhatsAppConfig) => {
+    const res = await api.updateWhatsAppConfig(cfg);
+    setWhatsappConfig(res.config);
+  };
+
+  const handleLogWhatsApp = async (payload: {
+    recipientName: string;
+    recipientPhone: string;
+    category: WhatsAppMessageLog['category'];
+    messagePreview: string;
+    directLinkUrl: string;
+  }) => {
+    const res = await api.logWhatsAppMessage(payload);
+    setWhatsappLogs((prev) => [res.log, ...prev]);
+  };
+
+  const handleImportData = async (data: {
+    clients: Client[];
+    invoices: Invoice[];
+    quotes: Quote[];
+    transactions: Transaction[];
+    capital: number;
+  }) => {
+    await api.importData(data);
+    await loadBootstrapData(true);
+  };
+
+  const handleResetAllData = async () => {
+    await api.resetData();
+    await loadBootstrapData(true);
+  };
+
+  const runAutoArchive = async (years: number = 2): Promise<AutoArchiveResult> => {
+    const cutoff = getArchiveCutoffDate(years);
+    const nowStr = new Date().toISOString();
+    let invoicesArchivedCount = 0;
+    let quotesArchivedCount = 0;
+
+    for (const inv of invoices) {
+      if (!inv.archived && isOlderThanYears(inv.issueDate, years)) {
+        invoicesArchivedCount++;
+        const historyEntry = {
+          timestamp: nowStr,
+          date: nowStr.split('T')[0],
+          time: new Date().toLocaleTimeString('fr-FR'),
+          action: 'auto_archive',
+          note: `Archivage automatique (+${years} ans - émis le ${inv.issueDate})`,
+          author: currentUser ? currentUser.name : 'Système',
+        };
+        await handleUpdateInvoice({
+          ...inv,
+          archived: true,
+          history: [...(inv.history || []), historyEntry],
+        });
+      }
+    }
+
+    for (const q of quotes) {
+      if (!q.archived && isOlderThanYears(q.issueDate, years)) {
+        quotesArchivedCount++;
+        const historyEntry = {
+          timestamp: nowStr,
+          date: nowStr.split('T')[0],
+          time: new Date().toLocaleTimeString('fr-FR'),
+          action: 'auto_archive',
+          note: `Archivage automatique (+${years} ans - émis le ${q.issueDate})`,
+          author: currentUser ? currentUser.name : 'Système',
+        };
+        await handleUpdateQuote({
+          ...q,
+          archived: true,
+          history: [...(q.history || []), historyEntry],
+        });
+      }
+    }
+
+    const updatedSettings: CompanySettings = {
+      ...settings,
+      lastAutoArchiveDate: nowStr,
+    };
+    await handleSaveSettings(updatedSettings);
+
+    return {
+      invoicesArchived: invoicesArchivedCount,
+      quotesArchived: quotesArchivedCount,
+      archivedInvoices: invoicesArchivedCount,
+      archivedQuotes: quotesArchivedCount,
+      totalInvoicesCount: invoices.length,
+      totalQuotesCount: quotes.length,
+      executionTimestamp: new Date().toLocaleTimeString('fr-FR'),
+      cutoffDate: cutoff,
+    };
+  };
+
+  const getRoleBadgeLabel = (role: UserRole) => {
+    switch (role) {
+      case 'admin':
+        return 'Directeur / Administrateur';
+      case 'secretariat':
+        return 'Secrétariat';
+      case 'chef_equipe':
+        return "Chef d'Équipe";
+      case 'equipe_terrain':
+        return 'Équipe Terrain';
+      case 'employe':
+        return 'Employé Atelier';
+      case 'stagiaire':
+        return 'Stagiaire';
+      default:
+        return role;
+    }
+  };
+
+  const unresolvedIncidentsCount = siteIncidents.filter((i) => i.status !== 'resolu').length;
+
+  // 1. Auth Check Splash
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-stone-50 flex items-center justify-center p-6 font-sans">
+        <div className="text-center space-y-3">
+          <Logo className="w-12 h-12 mx-auto text-stone-900" />
+          <p className="text-xs font-mono text-stone-600">Initialisation de session sécurisée...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Standalone Borne de Pointage (when not logged in)
+  if (isWorkerTerminalMode && !currentUser) {
     return (
       <div className="min-h-screen bg-stone-100 flex flex-col font-sans p-4 sm:p-6 text-left">
         <div className="max-w-4xl mx-auto w-full space-y-4">
@@ -1160,37 +757,152 @@ export default function App() {
               <Logo className="w-8 h-8" />
               <div>
                 <span className="font-bold text-stone-900 text-xs">BORNE DE POINTAGE DU PERSONNEL</span>
-                <p className="text-[10px] text-stone-500">Krukov Tek Antsirabe • Prise de poste certifiée pour tous</p>
+                <p className="text-[10px] text-stone-500">{terminalCompanyName} — Prise de poste horodatée</p>
               </div>
             </div>
             <button
+              type="button"
               onClick={() => setIsWorkerTerminalMode(false)}
-              className="px-3 py-1.5 bg-stone-800 text-white rounded text-xs font-bold hover:bg-stone-900 cursor-pointer"
+              className="px-3 py-1.5 bg-stone-800 text-white rounded text-xs font-bold hover:bg-stone-900 cursor-pointer flex items-center gap-1.5"
             >
-              ← Retour au Portail Login
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Retour au Portail Login</span>
             </button>
           </div>
 
           <WorkersTimeTracking
-            workers={workers}
-            timePunches={timePunches}
-            onAddPunch={handleAddPunch}
-            onAddWorker={handleAddWorker}
-            onToggleWorkerActive={handleToggleWorkerActive}
-            settings={settings}
-            userAccounts={userAccounts}
+            workers={terminalWorkers}
+            timePunches={terminalPunches}
+            onAddPunch={async (p) => {
+              setTerminalPunches((prev) => [p, ...prev]);
+            }}
+            settings={{ ...DEFAULT_SETTINGS, companyName: terminalCompanyName }}
+            isTerminalMode={true}
+            onTerminalPunchSuccess={(punch) => {
+              setTerminalPunches((prev) => [punch, ...prev]);
+            }}
           />
         </div>
       </div>
     );
   }
 
-  // Render Login Portal
-  if (!isAuthenticated || !currentUser) {
+  // 3. First-Run Initial Admin Bootstrap Screen
+  if (needsSetup) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-stone-50 via-stone-100 to-amber-50/20 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8 font-sans text-left">
-        <div className="max-w-md w-full mx-auto bg-white border border-stone-200 p-6 sm:p-7 rounded-2xl shadow-xl space-y-5 relative overflow-hidden">
-          
+      <div className="min-h-screen bg-stone-100 flex flex-col justify-center py-8 px-4 font-sans text-left">
+        <div className="max-w-md w-full mx-auto bg-white border border-stone-200 p-6 sm:p-7 rounded-2xl shadow-lg space-y-5">
+          <div className="text-center space-y-2">
+            <div className="inline-flex items-center justify-center">
+              <Logo className="w-14 h-14 text-stone-900" />
+            </div>
+            <h1 className="text-xl font-black text-stone-900 tracking-tight">
+              KRUKOV <span className="text-[#541515]">TEK</span>
+            </h1>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 font-mono">
+              Configuration Initiale Administrateur
+            </p>
+            <p className="text-xs text-stone-600">
+              Aucun compte administrateur détecté dans la base. Créez le premier compte Direction pour initialiser la plateforme.
+            </p>
+          </div>
+
+          <form onSubmit={handleSetupSubmit} className="space-y-3">
+            {setupError && (
+              <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 text-xs text-rose-800 font-semibold">
+                {setupError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                Nom Complet *
+              </label>
+              <input
+                type="text"
+                required
+                value={setupName}
+                onChange={(e) => setSetupName(e.target.value)}
+                placeholder="Ex: TSINJO Anderson"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-[#541515]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                Identifiant de Connexion (Username) *
+              </label>
+              <input
+                type="text"
+                required
+                value={setupUsername}
+                onChange={(e) => setSetupUsername(e.target.value)}
+                placeholder="Ex: admin"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-[#541515]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                  Téléphone
+                </label>
+                <input
+                  type="text"
+                  value={setupPhone}
+                  onChange={(e) => setSetupPhone(e.target.value)}
+                  placeholder="034 00 000 00"
+                  className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-[#541515]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  value={setupEmail}
+                  onChange={(e) => setSetupEmail(e.target.value)}
+                  placeholder="direction@entreprise.mg"
+                  className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-[#541515]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                Mot de Passe Administrateur (min. 6 caractères) *
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={setupPassword}
+                onChange={(e) => setSetupPassword(e.target.value)}
+                placeholder="Minimum 6 caractères"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-[#541515]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSettingUp}
+              className="w-full py-2.5 px-4 bg-[#541515] hover:bg-[#6e1c1c] text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Shield className="w-4 h-4 text-amber-400" />
+              <span>{isSettingUp ? 'Création en cours...' : 'Créer le Compte Administrateur et Démarrer'}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. Login Portal
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-stone-100 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8 font-sans text-left">
+        <div className="max-w-md w-full mx-auto bg-white border border-stone-200 p-6 sm:p-7 rounded-2xl shadow-lg space-y-5">
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center mb-1">
               <Logo className="w-16 h-16 text-stone-900" />
@@ -1199,14 +911,26 @@ export default function App() {
               KRUKOV <span className="text-[#541515]">TEK</span>
             </h1>
             <p className="text-[10px] text-stone-500 font-bold tracking-wider uppercase font-mono">
-              Portail Multi-Accès Sécurisé • Antsirabe
+              Portail Multi-Accès Sécurisé — Antsirabe
             </p>
             <p className="text-xs text-stone-600 leading-relaxed max-w-sm mx-auto">
-              Connexion personnalisée selon votre rôle : Direction, Secrétariat, Chef d'équipe, Équipe terrain, Employé ou Stagiaire.
+              Connexion sécurisée par session serveur selon votre rôle : Direction, Secrétariat, Chef d'équipe, Terrain, Employé ou Stagiaire.
             </p>
           </div>
 
           <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+            {authCheckError && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-xs text-amber-900 font-semibold flex items-center justify-between gap-2">
+                <span>{authCheckError}</span>
+                <button
+                  type="button"
+                  onClick={() => void verifyAuthStatus()}
+                  className="px-2 py-1 bg-amber-900 text-white rounded text-[10px] font-bold cursor-pointer shrink-0"
+                >
+                  Actualiser
+                </button>
+              </div>
+            )}
             {loginError && (
               <div className="bg-red-50 border border-red-200 rounded-lg p-2.5 text-xs text-red-800 font-semibold">
                 {loginError}
@@ -1216,7 +940,7 @@ export default function App() {
             <div className="space-y-2.5">
               <div>
                 <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Identifiant de Connexion (Login)
+                  Identifiant / Matricule / Email
                 </label>
                 <div className="relative rounded-lg">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -1228,7 +952,7 @@ export default function App() {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     className="block w-full pl-9 pr-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono font-medium focus:outline-none focus:ring-1 focus:ring-[#541515]"
-                    placeholder="Ex: markov ou jean.terrain"
+                    placeholder="Identifiant ou matricule"
                   />
                 </div>
               </div>
@@ -1247,7 +971,7 @@ export default function App() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="block w-full pl-9 pr-9 py-2 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-[#541515]"
-                    placeholder="••••••••••••••"
+                    placeholder="Mot de passe"
                   />
                   <button
                     type="button"
@@ -1266,22 +990,10 @@ export default function App() {
               className="w-full py-2.5 px-4 bg-[#541515] hover:bg-[#6e1c1c] text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
             >
               <Shield className="w-4 h-4 text-amber-400" />
-              {isLoggingIn ? 'Authentification Sécurisée...' : 'Se Connecter à mon Espace Privé'}
+              <span>{isLoggingIn ? 'Authentification...' : 'Se Connecter à mon Espace'}</span>
             </button>
           </form>
 
-          {/* Privacy & Security Guarantee */}
-          <div className="pt-3 border-t border-stone-200 space-y-2">
-            <div className="flex items-center justify-center gap-1.5 text-[10px] text-stone-600 font-bold uppercase tracking-wider">
-              <Lock className="w-3 h-3 text-[#541515]" />
-              <span>Confidentialité & Sécurité Stricte</span>
-            </div>
-            <p className="text-[10px] text-stone-500 text-center leading-relaxed">
-              Les identifiants et données de pointage sont strictement privés et isolés par compte. Seule la Direction Générale dispose des droits d'administration de l'ensemble du système.
-            </p>
-          </div>
-
-          {/* Quick Direct Punch Access for All Workers */}
           <div className="pt-2 border-t border-stone-200 text-center">
             <button
               type="button"
@@ -1289,61 +1001,82 @@ export default function App() {
               className="w-full py-2 px-3 bg-stone-900 hover:bg-stone-950 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs"
             >
               <Clock className="w-3.5 h-3.5 text-amber-400" />
-              Borne Directe de Pointage Terrain (Code PIN / QR)
+              <span>Borne Directe de Pointage Terrain (PIN / QR)</span>
             </button>
           </div>
-
         </div>
       </div>
     );
   }
 
-  // Define Allowed Tabs per Role
+  // 5. Role-Based Access Permissions
   const role = currentUser.role;
   const canAccessDashboard = role === 'admin';
   const canAccessInvoices = role === 'admin' || role === 'secretariat';
   const canAccessQuotes = role === 'admin' || role === 'secretariat' || role === 'chef_equipe';
   const canAccessClients = role === 'admin' || role === 'secretariat' || role === 'chef_equipe';
   const canAccessTransactions = role === 'admin';
-  const canAccessMissions = role === 'admin' || role === 'secretariat' || role === 'chef_equipe' || role === 'equipe_terrain';
-  const canAccessReports = true; // Everyone can access field reporting according to their role (admin/chef view all, workers submit)
+  const canAccessMissions =
+    role === 'admin' || role === 'secretariat' || role === 'chef_equipe' || role === 'equipe_terrain';
+  const canAccessReports = true;
+  const canAccessDocuments = true;
   const canAccessAccounts = role === 'admin';
-  const canAccessPointage = true; // Everyone has access to pointage as strictly requested!
   const canAccessSettings = role === 'admin';
 
-  // Role-based data isolation
-  const visiblePunches = role === 'admin' 
-    ? timePunches 
-    : timePunches.filter(p => p.workerId === currentUser.id || p.workerName.toLowerCase() === currentUser.name.toLowerCase());
+  const visiblePunches =
+    role === 'admin'
+      ? timePunches
+      : timePunches.filter(
+          (p) => p.workerId === currentUser.id || p.workerName.toLowerCase() === currentUser.name.toLowerCase()
+        );
 
-  const visibleUserAccountsForBadges = (role === 'admin' || role === 'secretariat')
-    ? userAccounts
-    : userAccounts.filter(u => u.id === currentUser.id);
+  const visibleUserAccountsForBadges =
+    role === 'admin' || role === 'secretariat'
+      ? userAccounts
+      : userAccounts.filter((u) => u.id === currentUser.id);
 
   return (
     <div className="min-h-screen bg-stone-50/50 flex flex-col font-sans text-stone-900 text-left">
-      {/* Navigation Top bar */}
-      <header className="sticky top-0 z-40 w-full bg-white border-b border-stone-200 px-4 sm:px-6 lg:px-8 shrink-0 print:hidden shadow-xs">
-        <div className="flex h-14 items-center justify-between">
-          <div className="flex items-center gap-2">
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-40 w-full bg-white border-b border-stone-200 px-3 sm:px-6 lg:px-8 shrink-0 print:hidden shadow-xs">
+        <div className="flex h-14 items-center justify-between gap-2">
+          {/* Left: Drawer Trigger + Brand Logo */}
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              className="p-2 -ml-1 text-stone-700 hover:bg-stone-100 rounded-lg transition xl:hidden relative cursor-pointer"
+              title="Ouvrir le menu complet"
+              aria-label="Ouvrir le menu"
+            >
+              <Menu className="w-5 h-5 text-stone-900" />
+              {unresolvedIncidentsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-600" />
+              )}
+            </button>
+
             <div className="shrink-0 flex items-center justify-center">
               <Logo className="w-8 h-8" />
             </div>
             <div>
-              <span className="font-black text-stone-950 text-xs tracking-tight flex items-center gap-1.5">
+              <span className="font-black text-stone-950 text-xs sm:text-sm tracking-tight flex items-center gap-1">
                 KRUKOV <span className="text-[#541515]">TEK</span>
               </span>
-              <span className="hidden sm:inline-block text-[9px] text-stone-500 font-mono">
-                ANTSIRABE
-              </span>
+              <span className="hidden sm:inline-block text-[9px] text-stone-500 font-mono">ANTSIRABE</span>
             </div>
           </div>
 
-          <nav className="hidden md:flex items-center gap-1">
+          {/* Desktop Navigation links */}
+          <nav className="hidden xl:flex items-center gap-1 overflow-x-auto">
             {canAccessDashboard && (
               <button
+                type="button"
                 onClick={() => setActiveTab('dashboard')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'dashboard' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'dashboard'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
                 Tableau de bord
               </button>
@@ -1351,8 +1084,13 @@ export default function App() {
 
             {canAccessInvoices && (
               <button
+                type="button"
                 onClick={() => setActiveTab('invoices')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'invoices' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'invoices'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
                 Factures
               </button>
@@ -1360,8 +1098,13 @@ export default function App() {
 
             {canAccessQuotes && (
               <button
+                type="button"
                 onClick={() => setActiveTab('quotes')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'quotes' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'quotes'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
                 Devis
               </button>
@@ -1369,17 +1112,27 @@ export default function App() {
 
             {canAccessClients && (
               <button
+                type="button"
                 onClick={() => setActiveTab('clients')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'clients' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'clients'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
-                Clients (CRM)
+                Clients
               </button>
             )}
 
             {canAccessTransactions && (
               <button
+                type="button"
                 onClick={() => setActiveTab('transactions')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'transactions' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'transactions'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
                 Trésorerie
               </button>
@@ -1387,20 +1140,29 @@ export default function App() {
 
             {canAccessMissions && (
               <button
+                type="button"
                 onClick={() => setActiveTab('missions')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'missions' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'missions'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
-                Missions & Badges
+                Missions
               </button>
             )}
 
-            {/* Field Reports & Incidents */}
             {canAccessReports && (
               <button
+                type="button"
                 onClick={() => setActiveTab('reports')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'reports' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  activeTab === 'reports'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
-                <span>Rapports & Alertes</span>
+                <span>Rapports</span>
                 {unresolvedIncidentsCount > 0 && (
                   <span className="w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-mono flex items-center justify-center font-bold">
                     {unresolvedIncidentsCount}
@@ -1409,84 +1171,211 @@ export default function App() {
               </button>
             )}
 
-            {/* Pointage accessible to everyone */}
+            {canAccessDocuments && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('documents')}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'documents'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
+              >
+                Documents
+              </button>
+            )}
+
             <button
+              type="button"
               onClick={() => setActiveTab('pointage')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'pointage' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                activeTab === 'pointage'
+                  ? 'bg-[#541515] text-white shadow-xs'
+                  : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+              }`}
             >
               Pointage
             </button>
 
-            {/* Salaires & Clôture Fin de Mois accessible to everyone (Admin full, worker individual) */}
             <button
+              type="button"
               onClick={() => setActiveTab('salaires')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 ${activeTab === 'salaires' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                activeTab === 'salaires'
+                  ? 'bg-[#541515] text-white shadow-xs'
+                  : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+              }`}
             >
               <DollarSign className="w-3.5 h-3.5" />
               <span>Salaires</span>
             </button>
 
-            {/* Team Chat & VoIP Platform accessible to everyone */}
             <button
-              onClick={() => setActiveTab('chat')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 ${activeTab === 'chat' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+              type="button"
+              onClick={() => {
+                setActiveTab('chat');
+                setUnreadChatCount(0);
+              }}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                activeTab === 'chat'
+                  ? 'bg-[#541515] text-white shadow-xs'
+                  : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+              }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>Discussion Équipe</span>
+              <span>Chat</span>
+              {unreadChatCount > 0 && activeTab !== 'chat' && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-mono">
+                  {unreadChatCount}
+                </span>
+              )}
             </button>
 
-            {/* WhatsApp Gateway Hub */}
             <button
+              type="button"
               onClick={() => setActiveTab('whatsapp')}
-              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 ${activeTab === 'whatsapp' ? 'bg-emerald-800 text-white shadow-xs' : 'text-emerald-800 hover:bg-emerald-50 hover:text-emerald-950'}`}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                activeTab === 'whatsapp'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-emerald-800 hover:bg-emerald-50 hover:text-emerald-950'
+              }`}
             >
               <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Passerelle WhatsApp</span>
+              <span>WhatsApp</span>
             </button>
 
             {canAccessAccounts && (
               <button
+                type="button"
                 onClick={() => setActiveTab('accounts')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'accounts' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'accounts'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
-                Comptes & Logs
+                Comptes
               </button>
             )}
 
             {canAccessSettings && (
               <button
+                type="button"
                 onClick={() => setActiveTab('settings')}
-                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition ${activeTab === 'settings' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'}`}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'settings'
+                    ? 'bg-[#541515] text-white shadow-xs'
+                    : 'text-stone-600 hover:bg-stone-100 hover:text-stone-950'
+                }`}
               >
                 Paramètres
               </button>
             )}
           </nav>
 
-          {/* User Profile & Logout */}
-          <div className="flex items-center gap-2.5">
+          {/* Tablet Quick Tabs (md to xl) */}
+          <div className="hidden md:flex xl:hidden items-center gap-1">
+            {canAccessDashboard && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('dashboard')}
+                className={`px-2 py-1 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                  activeTab === 'dashboard' ? 'bg-[#541515] text-white' : 'text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                Accueil
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('pointage')}
+              className={`px-2 py-1 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                activeTab === 'pointage' ? 'bg-[#541515] text-white' : 'text-stone-600 hover:bg-stone-100'
+              }`}
+            >
+              Pointage
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('documents')}
+              className={`px-2 py-1 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                activeTab === 'documents' ? 'bg-[#541515] text-white' : 'text-stone-600 hover:bg-stone-100'
+              }`}
+            >
+              Documents
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('chat');
+                setUnreadChatCount(0);
+              }}
+              className={`px-2 py-1 text-xs font-bold rounded-lg transition whitespace-nowrap ${
+                activeTab === 'chat' ? 'bg-[#541515] text-white' : 'text-stone-600 hover:bg-stone-100'
+              }`}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              className="px-2 py-1 text-xs font-bold rounded-lg text-[#541515] bg-[#541515]/10 hover:bg-[#541515]/20 flex items-center gap-1 cursor-pointer"
+            >
+              <Menu className="w-3.5 h-3.5" />
+              <span>Plus...</span>
+            </button>
+          </div>
+
+          {/* Right: Sync Badge + Profile + Logout */}
+          <div className="flex items-center gap-2">
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                wsStatus === 'connected'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+              }`}
+              title={wsStatus === 'connected' ? 'Synchronisation temps réel active' : 'Reconnexion en cours'}
+            >
+              {wsStatus === 'connected' ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+              <span>{onlineUserIds.length}</span>
+            </span>
+
             <div className="hidden lg:flex flex-col text-right">
-              <span className="text-xs font-bold text-stone-900 leading-tight">{currentUser.name}</span>
+              <span className="text-xs font-bold text-stone-900 leading-tight truncate max-w-[140px]">
+                {currentUser.name}
+              </span>
               <span className="text-[9px] text-[#541515] font-bold uppercase tracking-wider">
                 {getRoleBadgeLabel(currentUser.role)}
               </span>
             </div>
 
-            {currentUser.photoUrl ? (
-              <img 
-                src={currentUser.photoUrl} 
-                alt={currentUser.name} 
-                className="h-8 w-8 rounded-lg object-cover border border-stone-300 shrink-0" 
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <div className="h-8 w-8 rounded-lg border border-stone-300 bg-stone-900 text-white font-bold text-xs flex items-center justify-center shrink-0 font-mono">
-                {currentUser.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              className="cursor-pointer focus:outline-none"
+              title="Mon Profil & Mot de passe"
+            >
+              {currentUser.photoUrl ? (
+                <img
+                  src={currentUser.photoUrl}
+                  alt={currentUser.name}
+                  className="h-8 w-8 rounded-lg object-cover border border-stone-300 shrink-0"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div className="h-8 w-8 rounded-lg border border-stone-300 bg-stone-900 text-amber-400 font-bold text-xs flex items-center justify-center shrink-0 font-mono">
+                  {currentUser.name
+                    .split(' ')
+                    .map((n) => n[0])
+                    .slice(0, 2)
+                    .join('')}
+                </div>
+              )}
+            </button>
 
             <button
-              onClick={handleLogout}
+              type="button"
+              onClick={() => void handleLogout()}
               className="p-1.5 hover:bg-rose-50 text-stone-500 hover:text-rose-700 rounded-lg transition cursor-pointer"
               title="Se déconnecter"
             >
@@ -1496,98 +1385,494 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile nav rail */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 w-full bg-white border-t border-stone-200 flex items-center justify-around py-1.5 px-1 shrink-0 print:hidden shadow-lg text-[9px] font-bold">
-        {canAccessDashboard && (
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`flex flex-col items-center p-1 rounded ${activeTab === 'dashboard' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <Activity className="w-4 h-4" />
-            <span>Accueil</span>
-          </button>
-        )}
-        {canAccessInvoices && (
-          <button
-            onClick={() => setActiveTab('invoices')}
-            className={`flex flex-col items-center p-1 rounded ${activeTab === 'invoices' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <FileText className="w-4 h-4" />
-            <span>Factures</span>
-          </button>
-        )}
-        {canAccessQuotes && (
-          <button
-            onClick={() => setActiveTab('quotes')}
-            className={`flex flex-col items-center p-1 rounded ${activeTab === 'quotes' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>Devis</span>
-          </button>
-        )}
-        {canAccessMissions && (
-          <button
-            onClick={() => setActiveTab('missions')}
-            className={`flex flex-col items-center p-1 rounded ${activeTab === 'missions' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <Briefcase className="w-4 h-4" />
-            <span>Missions</span>
-          </button>
-        )}
-        {canAccessReports && (
-          <button
-            onClick={() => setActiveTab('reports')}
-            className={`flex flex-col items-center p-1 rounded relative ${activeTab === 'reports' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <FileCheck className="w-4 h-4" />
-            <span>Rapports</span>
-            {unresolvedIncidentsCount > 0 && (
-              <span className="absolute top-0 right-1 w-2 h-2 rounded-full bg-rose-600" />
+      {/* Slide-over Drawer Menu */}
+      <div
+        className={`fixed inset-0 z-50 transition-all duration-200 ${
+          isDrawerOpen ? 'visible' : 'invisible pointer-events-none'
+        }`}
+        aria-hidden={!isDrawerOpen}
+      >
+        <div
+          onClick={() => setIsDrawerOpen(false)}
+          className={`fixed inset-0 bg-stone-950/60 transition-opacity duration-200 ${
+            isDrawerOpen ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+
+        <div
+          className={`fixed inset-y-0 left-0 max-w-[85vw] w-80 sm:w-96 bg-white shadow-2xl flex flex-col transform transition-transform duration-200 border-r border-stone-200 z-10 ${
+            isDrawerOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {/* Drawer Top Header */}
+          <div className="p-4 bg-stone-950 text-white flex items-center justify-between border-b border-stone-800">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1 bg-white/10 rounded-lg">
+                <Logo className="w-7 h-7 text-white" />
+              </div>
+              <div>
+                <span className="font-black text-sm text-white tracking-tight flex items-center gap-1">
+                  KRUKOV <span className="text-amber-400">TEK</span>
+                </span>
+                <p className="text-[10px] text-stone-400 font-mono">Antsirabe — Portail Entreprise</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(false)}
+              className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 transition cursor-pointer"
+              aria-label="Fermer le menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* User Profile Card */}
+          <div className="p-3.5 bg-stone-50 border-b border-stone-200">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-10 w-10 rounded-full border-2 border-stone-300 bg-stone-900 text-amber-400 font-bold text-sm flex items-center justify-center shrink-0 font-mono">
+                  {currentUser.name
+                    .split(' ')
+                    .map((n) => n[0])
+                    .slice(0, 2)
+                    .join('')}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-bold text-stone-950 block truncate">{currentUser.name}</span>
+                  <span className="inline-block text-[9px] px-2 py-0.5 mt-0.5 rounded font-bold uppercase tracking-wider bg-[#541515] text-white">
+                    {getRoleBadgeLabel(currentUser.role)}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDrawerOpen(false);
+                  setShowProfileModal(true);
+                }}
+                className="px-2.5 py-1.5 bg-white border border-stone-200 hover:bg-stone-100 rounded-lg text-[11px] font-bold text-stone-800 flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <UserCog className="w-3.5 h-3.5" />
+                <span>Profil</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Drawer Navigation */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-4">
+            {(canAccessDashboard || canAccessClients || canAccessTransactions) && (
+              <div>
+                <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2 block mb-1">
+                  1. Direction & Finances
+                </span>
+                <div className="space-y-0.5">
+                  {canAccessDashboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('dashboard');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'dashboard' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Activity className="w-4 h-4" />
+                        <span>Tableau de bord</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                  {canAccessClients && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('clients');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'clients' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Users className="w-4 h-4" />
+                        <span>Clients & CRM</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                  {canAccessTransactions && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('transactions');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'transactions' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Landmark className="w-4 h-4" />
+                        <span>Trésorerie & Caisse</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
-          </button>
-        )}
-        <button
-          onClick={() => setActiveTab('pointage')}
-          className={`flex flex-col items-center p-1 rounded ${activeTab === 'pointage' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-        >
-          <Clock className="w-4 h-4" />
-          <span>Pointage</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('salaires')}
-          className={`flex flex-col items-center p-1 rounded ${activeTab === 'salaires' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-        >
-          <DollarSign className="w-4 h-4" />
-          <span>Salaires</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('chat')}
-          className={`flex flex-col items-center p-1 rounded ${activeTab === 'chat' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span>Chat</span>
-        </button>
-        {canAccessAccounts && (
-          <button
-            onClick={() => setActiveTab('accounts')}
-            className={`flex flex-col items-center p-1 rounded ${activeTab === 'accounts' ? 'text-[#541515] font-black' : 'text-stone-500'}`}
-          >
-            <Shield className="w-4 h-4" />
-            <span>Comptes</span>
-          </button>
-        )}
+
+            {(canAccessInvoices || canAccessQuotes || canAccessDocuments) && (
+              <div>
+                <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2 block mb-1">
+                  2. Facturation & Documents
+                </span>
+                <div className="space-y-0.5">
+                  {canAccessInvoices && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('invoices');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'invoices' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <FileText className="w-4 h-4" />
+                        <span>Factures & Règlements</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                  {canAccessQuotes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('quotes');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'quotes' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <FileSpreadsheet className="w-4 h-4" />
+                        <span>Devis & Proforma</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('documents');
+                      setIsDrawerOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      activeTab === 'documents' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <FolderOpen className="w-4 h-4" />
+                      <span>Documents (PDF / Word / Partage)</span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2 block mb-1">
+                3. Opérations Terrain & Équipes
+              </span>
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('pointage');
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'pointage' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Clock className="w-4 h-4" />
+                    <span>Pointage & Horaires</span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('reports');
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'reports' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <FileCheck className="w-4 h-4" />
+                    <span>Rapports & Alertes Chantier</span>
+                  </div>
+                  {unresolvedIncidentsCount > 0 ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono">
+                      {unresolvedIncidentsCount}
+                    </span>
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                  )}
+                </button>
+
+                {canAccessMissions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('missions');
+                      setIsDrawerOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      activeTab === 'missions' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Briefcase className="w-4 h-4" />
+                      <span>Ordres de Mission & Badges</span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2 block mb-1">
+                4. RH & Communications
+              </span>
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('salaires');
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'salaires' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <DollarSign className="w-4 h-4" />
+                    <span>Salaires & Paie</span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('chat');
+                    setUnreadChatCount(0);
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'chat' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MessageSquare className="w-4 h-4" />
+                    <span>Discussion Équipe & WebRTC</span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('whatsapp');
+                    setIsDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'whatsapp' ? 'bg-emerald-800 text-white' : 'text-emerald-800 hover:bg-emerald-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MessageSquare className="w-4 h-4 text-emerald-600" />
+                    <span>Passerelle WhatsApp</span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                </button>
+              </div>
+            </div>
+
+            {(canAccessAccounts || canAccessSettings) && (
+              <div>
+                <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2 block mb-1">
+                  5. Administration Système
+                </span>
+                <div className="space-y-0.5">
+                  {canAccessAccounts && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('accounts');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'accounts' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Shield className="w-4 h-4" />
+                        <span>Comptes & Logs d'Accès</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+
+                  {canAccessSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('settings');
+                        setIsDrawerOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        activeTab === 'settings' ? 'bg-[#541515] text-white' : 'text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <SettingsIcon className="w-4 h-4" />
+                        <span>Paramètres Entreprise</span>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="p-3.5 bg-stone-50 border-t border-stone-200 flex items-center justify-between">
+            <span className="text-[10px] text-stone-400 font-mono">{settings.companyName}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setIsDrawerOpen(false);
+                void handleLogout();
+              }}
+              className="px-3 py-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Déconnexion</span>
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Main Container */}
+      {/* Mobile Bottom Nav */}
+      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 w-full bg-white/95 border-t border-stone-200 flex items-center justify-around py-2 px-2 shrink-0 print:hidden shadow-lg text-[10px] font-bold">
+        {canAccessDashboard ? (
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`flex flex-col items-center p-1 rounded-lg transition ${
+              activeTab === 'dashboard' ? 'text-[#541515] font-black' : 'text-stone-500'
+            }`}
+          >
+            <Activity className="w-5 h-5" />
+            <span className="mt-0.5">Accueil</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActiveTab(canAccessInvoices ? 'invoices' : canAccessQuotes ? 'quotes' : 'reports')}
+            className={`flex flex-col items-center p-1 rounded-lg transition ${
+              ['invoices', 'quotes', 'reports'].includes(activeTab) ? 'text-[#541515] font-black' : 'text-stone-500'
+            }`}
+          >
+            <FileText className="w-5 h-5" />
+            <span className="mt-0.5">{canAccessInvoices ? 'Factures' : canAccessQuotes ? 'Devis' : 'Rapports'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('documents')}
+          className={`flex flex-col items-center p-1 rounded-lg transition ${
+            activeTab === 'documents' ? 'text-[#541515] font-black' : 'text-stone-500'
+          }`}
+        >
+          <FolderOpen className="w-5 h-5" />
+          <span className="mt-0.5">Docs</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('pointage')}
+          className={`flex flex-col items-center p-1 rounded-lg transition ${
+            activeTab === 'pointage' ? 'text-[#541515] font-black' : 'text-stone-600'
+          }`}
+        >
+          <div
+            className={`p-1.5 rounded-xl ${
+              activeTab === 'pointage' ? 'bg-[#541515] text-white shadow-xs' : 'bg-stone-100 text-stone-700'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+          </div>
+          <span className="mt-0.5">Pointage</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('chat');
+            setUnreadChatCount(0);
+          }}
+          className={`flex flex-col items-center p-1 rounded-lg relative transition ${
+            activeTab === 'chat' ? 'text-[#541515] font-black' : 'text-stone-500'
+          }`}
+        >
+          <MessageSquare className="w-5 h-5" />
+          <span className="mt-0.5">Chat</span>
+          {unreadChatCount > 0 && activeTab !== 'chat' && (
+            <span className="absolute top-0 right-1 w-2.5 h-2.5 rounded-full bg-rose-600" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsDrawerOpen(true)}
+          className={`flex flex-col items-center p-1 rounded-lg relative transition ${
+            isDrawerOpen ? 'text-[#541515] font-black' : 'text-stone-500'
+          }`}
+        >
+          <Menu className="w-5 h-5" />
+          <span className="mt-0.5">Menu</span>
+          {unresolvedIncidentsCount > 0 && (
+            <span className="absolute top-0 right-1 w-2.5 h-2.5 rounded-full bg-rose-600" />
+          )}
+        </button>
+      </div>
+
+      {/* Main Content */}
       <main className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 lg:px-8 pb-20 md:pb-6">
         {isLoadingData ? (
           <div className="h-64 flex flex-col justify-center items-center space-y-2">
-            <span className="text-xs text-stone-500 font-mono">Chargement des modules Krukov Tek...</span>
+            <span className="text-xs text-stone-500 font-mono">Synchronisation de la base de données...</span>
           </div>
         ) : (
           <div className="h-full">
             {activeTab === 'dashboard' && canAccessDashboard && (
-              <Dashboard 
+              <Dashboard
                 settings={settings}
                 clients={clients}
                 invoices={invoices}
@@ -1601,7 +1886,7 @@ export default function App() {
             )}
 
             {activeTab === 'invoices' && canAccessInvoices && (
-              <Invoices 
+              <Invoices
                 invoices={invoices}
                 clients={clients}
                 settings={settings}
@@ -1613,7 +1898,7 @@ export default function App() {
             )}
 
             {activeTab === 'quotes' && canAccessQuotes && (
-              <Quotes 
+              <Quotes
                 quotes={quotes}
                 clients={clients}
                 settings={settings}
@@ -1625,20 +1910,18 @@ export default function App() {
             )}
 
             {activeTab === 'clients' && canAccessClients && (
-              <Clients 
-                clients={clients}
-                onAddClient={handleAddClient}
-                onUpdateClient={handleUpdateClient}
-              />
+              <Clients clients={clients} onAddClient={handleAddClient} onUpdateClient={handleUpdateClient} />
             )}
 
             {activeTab === 'transactions' && canAccessTransactions && (
-              <Transactions 
+              <Transactions
                 transactions={transactions}
                 onAddTransaction={handleAddTransaction}
                 onDeleteTransaction={handleDeleteTransaction}
                 capital={capital}
-                onSaveCapital={handleSaveCapital}
+                onSaveCapital={(v) => {
+                  void handleSaveCapital(v);
+                }}
               />
             )}
 
@@ -1667,16 +1950,39 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'documents' && canAccessDocuments && (
+              <DocumentsManager
+                documents={documents}
+                currentUser={currentUser}
+                settings={settings}
+                clients={clients}
+                invoices={invoices}
+                quotes={quotes}
+                missionOrders={missionOrders}
+                dailyReports={dailyReports}
+                onDocumentUploaded={(doc) => setDocuments((prev) => [doc, ...prev])}
+                onDocumentDeleted={(id) => setDocuments((prev) => prev.filter((d) => d.id !== id))}
+              />
+            )}
+
             {activeTab === 'pointage' && (
               <WorkersTimeTracking
-                workers={currentUser.role === 'admin' ? workers : workers.filter(w => w.id === currentUser.id || w.name.toLowerCase() === currentUser.name.toLowerCase())}
+                workers={
+                  currentUser.role === 'admin'
+                    ? workersRoster
+                    : workersRoster.filter(
+                        (w) => w.id === currentUser.id || w.name.toLowerCase() === currentUser.name.toLowerCase()
+                      )
+                }
                 timePunches={visiblePunches}
                 onAddPunch={handleAddPunch}
-                onAddWorker={handleAddWorker}
-                onToggleWorkerActive={handleToggleWorkerActive}
                 settings={settings}
                 currentUser={currentUser}
-                userAccounts={currentUser.role === 'admin' ? userAccounts : userAccounts.filter(u => u.id === currentUser.id)}
+                userAccounts={
+                  currentUser.role === 'admin'
+                    ? userAccounts
+                    : userAccounts.filter((u) => u.id === currentUser.id)
+                }
               />
             )}
 
@@ -1687,8 +1993,11 @@ export default function App() {
                 salaryPayments={salaryPayments}
                 currentUser={currentUser}
                 settings={settings}
+                wageConfigs={wageConfigs}
+                onSaveWageConfig={handleSaveWageConfig}
                 onUpdateWorkerRate={handleUpdateWorkerRate}
                 onAddSalaryPayment={handleAddSalaryPayment}
+                onLogWhatsApp={handleLogWhatsApp}
               />
             )}
 
@@ -1697,6 +2006,34 @@ export default function App() {
                 currentUser={currentUser}
                 userAccounts={userAccounts}
                 settings={settings}
+                channels={chatChannels}
+                messages={chatMessages}
+                onlineUserIds={onlineUserIds}
+                wsStatus={wsStatus}
+                initialChannelId={chatInitialChannelId}
+                activeCall={activeCall}
+                localStream={localStream}
+                remoteStream={remoteStream}
+                onCreateChannel={handleCreateChannel}
+                onSendMessage={handleSendChatMessage}
+                onStartCall={startCall}
+                onEndCall={endCall}
+                onToggleMute={toggleMute}
+                onToggleSpeaker={toggleSpeaker}
+                onToggleVideo={toggleVideo}
+                whatsappConfig={whatsappConfig}
+                whatsappLogs={whatsappLogs}
+                onSaveWhatsAppConfig={handleSaveWhatsAppConfig}
+                onLogWhatsApp={handleLogWhatsApp}
+                invoices={invoices}
+                quotes={quotes}
+                missionOrders={missionOrders}
+                siteIncidents={siteIncidents}
+                dailyReports={dailyReports}
+                timePunches={timePunches}
+                wageConfigs={wageConfigs}
+                salaryPayments={salaryPayments}
+                documents={documents}
               />
             )}
 
@@ -1705,6 +2042,19 @@ export default function App() {
                 userAccounts={userAccounts}
                 settings={settings}
                 currentUser={currentUser}
+                invoices={invoices}
+                quotes={quotes}
+                missionOrders={missionOrders}
+                siteIncidents={siteIncidents}
+                dailyReports={dailyReports}
+                timePunches={timePunches}
+                wageConfigs={wageConfigs}
+                salaryPayments={salaryPayments}
+                documents={documents}
+                whatsappConfig={whatsappConfig}
+                whatsappLogs={whatsappLogs}
+                onSaveConfig={handleSaveWhatsAppConfig}
+                onLogMessage={handleLogWhatsApp}
               />
             )}
 
@@ -1721,23 +2071,94 @@ export default function App() {
             )}
 
             {activeTab === 'settings' && canAccessSettings && (
-              <Settings 
+              <Settings
                 settings={settings}
                 onSave={handleSaveSettings}
                 capital={capital}
-                onSaveCapital={handleSaveCapital}
-                onResetAllData={handleResetAllData}
+                onSaveCapital={(v) => {
+                  void handleSaveCapital(v);
+                }}
+                onResetAllData={() => {
+                  void handleResetAllData();
+                }}
                 clients={clients}
                 invoices={invoices}
                 quotes={quotes}
                 transactions={transactions}
-                onImportData={handleImportData}
+                onImportData={(d) => {
+                  void handleImportData(d);
+                }}
                 onRunAutoArchive={runAutoArchive}
               />
             )}
           </div>
         )}
       </main>
+
+      {/* Global Incoming WebRTC Call Modal */}
+      <IncomingCallModal
+        offer={incomingCall}
+        onAccept={() => {
+          void acceptIncomingCall();
+        }}
+        onReject={rejectIncomingCall}
+      />
+
+      {/* Self-service Profile Modal */}
+      {showProfileModal && (
+        <MyProfileModal
+          currentUser={currentUser}
+          onClose={() => setShowProfileModal(false)}
+          onProfileUpdated={(updated) => {
+            setCurrentUser(updated);
+            setUserAccounts((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+          }}
+        />
+      )}
+
+      {/* Real-time Chat Notification Toast */}
+      <ChatNotificationToast
+        notification={activeChatNotification}
+        onDismiss={() => setActiveChatNotification(null)}
+        onOpenMessage={(channelId) => {
+          setChatInitialChannelId(channelId);
+          setIsFloatingChatOpen(true);
+          setUnreadChatCount(0);
+        }}
+      />
+
+      {/* Floating Quick Chat & WebRTC Audio Widget */}
+      <FloatingChatWidget
+        currentUser={currentUser}
+        userAccounts={userAccounts}
+        settings={settings}
+        channels={chatChannels}
+        messages={chatMessages}
+        onlineUserIds={onlineUserIds}
+        wsStatus={wsStatus}
+        activeCall={activeCall}
+        remoteStream={remoteStream}
+        onStartCall={startCall}
+        onEndCall={endCall}
+        onToggleMute={toggleMute}
+        onToggleSpeaker={toggleSpeaker}
+        onSendMessage={handleSendChatMessage}
+        onOpenFullChat={(channelId) => {
+          if (channelId) setChatInitialChannelId(channelId);
+          setActiveTab('chat');
+          setIsFloatingChatOpen(false);
+          setUnreadChatCount(0);
+        }}
+        isOpen={isFloatingChatOpen}
+        onToggleOpen={() => {
+          setIsFloatingChatOpen((prev) => {
+            if (!prev) setUnreadChatCount(0);
+            return !prev;
+          });
+        }}
+        unreadCount={unreadChatCount}
+        onResetUnread={() => setUnreadChatCount(0)}
+      />
     </div>
   );
 }

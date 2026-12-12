@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { X } from 'lucide-react';
 import { Transaction } from '../types';
 import { formatAriary } from '../utils';
 
@@ -34,6 +35,8 @@ export default function Transactions({
   const [amountHT, setAmountHT] = useState<number | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<'mvola' | 'orange_money' | 'airtel_money' | 'virement' | 'carte' | 'especes' | 'cheque' | 'autre'>('mvola');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorBanner, setErrorBanner] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const resetForm = () => {
     setDate(new Date().toISOString().split('T')[0]);
@@ -43,14 +46,16 @@ export default function Transactions({
     setReceiptRef('');
     setAmountHT('');
     setPaymentMethod('mvola');
+    setErrorBanner('');
     setShowAddForm(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorBanner('');
     const parsedAmount = typeof amountHT === 'number' ? amountHT : parseFloat(amountHT) || 0;
     if (parsedAmount <= 0) {
-      alert('Veuillez saisir un montant supérieur à 0.');
+      setErrorBanner('Veuillez saisir un montant supérieur à 0.');
       return;
     }
 
@@ -73,21 +78,20 @@ export default function Transactions({
       resetForm();
     } catch (err) {
       console.error(err);
-      alert("Erreur lors de l'enregistrement de l'écriture comptable.");
+      setErrorBanner("Erreur lors de l'enregistrement de l'écriture comptable.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    const confirmed = window.confirm('Confirmez-vous la suppression de cette écriture du grand livre ?');
-    if (!confirmed) return;
-
+    setErrorBanner('');
     try {
       await onDeleteTransaction(id);
+      setConfirmDeleteId(null);
     } catch (err) {
       console.error(err);
-      alert("Erreur lors de la suppression de l'opération.");
+      setErrorBanner("Erreur lors de la suppression de l'opération.");
     }
   };
 
@@ -245,6 +249,15 @@ export default function Transactions({
         </div>
       </div>
 
+      {errorBanner && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-semibold flex items-center justify-between">
+          <span>{errorBanner}</span>
+          <button type="button" onClick={() => setErrorBanner('')} className="p-1 text-rose-600 hover:text-rose-900 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main KPI Grid (4 Columns) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         
@@ -268,8 +281,10 @@ export default function Transactions({
                     onChange={e => setTempCapital(e.target.value)}
                     className="w-20 px-1 py-0.5 border border-stone-300 rounded font-mono text-[10px]"
                   />
-                  <button onClick={handleSaveCapitalClick} className="px-1.5 py-0.5 bg-[#541515] text-white text-[9px] font-bold rounded">OK</button>
-                  <button onClick={() => setShowCapitalEdit(false)} className="text-[9px] text-stone-400">✕</button>
+                  <button onClick={handleSaveCapitalClick} className="px-1.5 py-0.5 bg-[#541515] text-white text-[9px] font-bold rounded cursor-pointer">OK</button>
+                  <button type="button" onClick={() => setShowCapitalEdit(false)} className="text-[9px] text-stone-500 hover:text-stone-800 cursor-pointer" aria-label="Annuler">
+                    <X className="w-3 h-3" />
+                  </button>
                 </div>
               ) : (
                 <button onClick={() => setShowCapitalEdit(true)} className="font-mono font-semibold text-stone-800 hover:underline">
@@ -365,10 +380,12 @@ export default function Transactions({
               </p>
             </div>
             <button
+              type="button"
               onClick={resetForm}
-              className="text-xs font-bold text-stone-500 hover:text-stone-800 cursor-pointer"
+              className="text-xs font-bold text-stone-500 hover:text-stone-800 cursor-pointer flex items-center gap-1"
             >
-              Annuler ✕
+              <span>Annuler</span>
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -680,14 +697,34 @@ export default function Transactions({
                       }`}>
                         {isRecette ? '+' : '-'}{formatAriary(tx.amountHT)}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <button
-                          onClick={() => handleDelete(tx.id)}
-                          className="px-2 py-1 text-stone-400 hover:text-rose-700 hover:bg-rose-50 rounded text-[10px] font-semibold transition cursor-pointer"
-                          title="Supprimer cette ligne"
-                        >
-                          Suppr.
-                        </button>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {confirmDeleteId === tx.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(tx.id)}
+                              className="px-2 py-0.5 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-1.5 py-0.5 bg-stone-100 text-stone-700 rounded text-[10px] font-semibold cursor-pointer"
+                            >
+                              Non
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(tx.id)}
+                            className="px-2 py-1 text-stone-400 hover:text-rose-700 hover:bg-rose-50 rounded text-[10px] font-semibold transition cursor-pointer"
+                            title="Supprimer cette ligne"
+                          >
+                            Suppr.
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

@@ -27,12 +27,13 @@ import {
   ChevronRight,
   TrendingUp,
   MessageSquare,
-  Send
+  Send,
+  X
 } from 'lucide-react';
 import { formatAriary, formatDateTimeFR } from '../utils';
 import { 
   buildSalarySlipWhatsAppMessage, 
-  openWhatsAppDirect, 
+  buildWhatsAppLink, 
   formatPhoneDisplay 
 } from '../services/whatsappService';
 
@@ -42,8 +43,17 @@ interface TeamWageLedgerProps {
   salaryPayments: WorkerSalaryPayment[];
   currentUser: UserAccount;
   settings: CompanySettings;
+  wageConfigs?: MonthlyWageConfig[];
+  onSaveWageConfig?: (config: MonthlyWageConfig) => Promise<void>;
   onUpdateWorkerRate: (userId: string, rates: { hourlyRate?: number; dailyRate?: number; rateType?: 'horaire' | 'journalier' | 'mensuel'; monthlyBaseSalary?: number }) => Promise<void>;
   onAddSalaryPayment: (payment: WorkerSalaryPayment) => Promise<void>;
+  onLogWhatsApp?: (payload: {
+    recipientName: string;
+    recipientPhone: string;
+    category: 'fiche_paie';
+    messagePreview: string;
+    directLinkUrl: string;
+  }) => Promise<void>;
 }
 
 export default function TeamWageLedger({
@@ -52,42 +62,58 @@ export default function TeamWageLedger({
   salaryPayments,
   currentUser,
   settings,
+  wageConfigs = [],
+  onSaveWageConfig,
   onUpdateWorkerRate,
-  onAddSalaryPayment
+  onAddSalaryPayment,
+  onLogWhatsApp
 }: TeamWageLedgerProps) {
   const isAdmin = currentUser.role === 'admin';
   
   // Navigation Subtabs
   const [activeTab, setActiveTab] = useState<'monthly_closing' | 'individual_ledger' | 'role_rates'>('monthly_closing');
 
+  // Inline feedback banner (replaces window.alert)
+  const [statusNotice, setStatusNotice] = useState<string>('');
+  const [errorNotice, setErrorNotice] = useState<string>('');
+
+  const showNotice = (msg: string) => {
+    setErrorNotice('');
+    setStatusNotice(msg);
+    setTimeout(() => setStatusNotice(''), 3500);
+  };
+
   // Month Configuration (Target set by Admin)
   const currentMonthKey = new Date().toISOString().slice(0, 7); // e.g. "2026-08"
   const currentMonthName = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(new Date());
 
+  const defaultMonthConfig: MonthlyWageConfig = {
+    monthKey: currentMonthKey,
+    monthLabel: `Mois de ${currentMonthName}`,
+    workingDaysTarget: 22,
+    standardHoursPerDay: 8,
+    overtimeRateMultiplier: 1.25,
+    primeChantierDefault: 5000,
+    updatedAt: new Date().toISOString(),
+    updatedBy: currentUser.name
+  };
+
   const [monthlyConfig, setMonthlyConfig] = useState<MonthlyWageConfig>(() => {
-    try {
-      const saved = localStorage.getItem(`krukov_wage_config_${currentMonthKey}`);
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.error(e);
-    }
-    return {
-      monthKey: currentMonthKey,
-      monthLabel: `Mois de ${currentMonthName}`,
-      workingDaysTarget: 22, // 22 jours posés par l'Admin par défaut
-      standardHoursPerDay: 8, // 8h par jour
-      overtimeRateMultiplier: 1.25,
-      primeChantierDefault: 5000,
-      updatedAt: new Date().toISOString(),
-      updatedBy: currentUser.name
-    };
+    return wageConfigs.find(c => c.monthKey === currentMonthKey) || defaultMonthConfig;
   });
+
+  React.useEffect(() => {
+    const matched = wageConfigs.find(c => c.monthKey === currentMonthKey);
+    if (matched) {
+      setMonthlyConfig(matched);
+    }
+  }, [wageConfigs, currentMonthKey]);
 
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [targetDaysInput, setTargetDaysInput] = useState(monthlyConfig.workingDaysTarget);
   const [standardHoursInput, setStandardHoursInput] = useState(monthlyConfig.standardHoursPerDay);
 
-  const handleSaveMonthlyConfig = (e: React.FormEvent) => {
+  const handleSaveMonthlyConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
     const updated: MonthlyWageConfig = {
@@ -99,12 +125,15 @@ export default function TeamWageLedger({
     };
     setMonthlyConfig(updated);
     try {
-      localStorage.setItem(`krukov_wage_config_${currentMonthKey}`, JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
+      if (onSaveWageConfig) {
+        await onSaveWageConfig(updated);
+      }
+      setShowConfigModal(false);
+      showNotice('Paramètres du mois enregistrés.');
+    } catch (err: any) {
+      console.error(err);
+      setErrorNotice(err?.message || 'Erreur lors de la sauvegarde des paramètres du mois.');
     }
-    setShowConfigModal(false);
-    alert('Paramètres du mois mis à jour avec succès.');
   };
 
   // Selected Worker View for Individual Ledger
@@ -294,10 +323,10 @@ export default function TeamWageLedger({
         monthlyBaseSalary: Number(editingMonthlySalary)
       });
       setShowRateModal(false);
-      alert(`Tarifs mis à jour avec succès pour ${rateModalTargetUser.name}.`);
+      showNotice(`Tarifs mis à jour avec succès pour ${rateModalTargetUser.name}.`);
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la mise à jour des tarifs.');
+      setErrorNotice('Erreur lors de la mise à jour des tarifs.');
     } finally {
       setIsSavingRate(false);
     }
@@ -320,7 +349,7 @@ export default function TeamWageLedger({
     e.preventDefault();
     if (!isAdmin || !paymentTargetUser) return;
     if (paymentAmount <= 0) {
-      alert('Veuillez spécifier un montant supérieur à 0.');
+      setErrorNotice('Veuillez spécifier un montant supérieur à 0.');
       return;
     }
 
@@ -349,10 +378,10 @@ export default function TeamWageLedger({
       await onAddSalaryPayment(newPayment);
       setShowPaymentModal(false);
       setPaymentNote('');
-      alert(`Versement de ${formatAriary(paymentAmount)} enregistré pour ${paymentTargetUser.name}.`);
+      showNotice(`Versement de ${formatAriary(paymentAmount)} enregistré pour ${paymentTargetUser.name}.`);
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de l\'enregistrement du versement.');
+      setErrorNotice('Erreur lors de l\'enregistrement du versement.');
     } finally {
       setIsSavingPayment(false);
     }
@@ -370,19 +399,19 @@ export default function TeamWageLedger({
     }
   }
 
-  function handleSendPayslipWhatsApp(targetUser: UserAccount) {
+  function getPayslipWhatsAppPayload(targetUser: UserAccount) {
     const metrics = getUserMetrics(targetUser);
     const latestPayment = metrics.userPayments[0];
     const message = buildSalarySlipWhatsAppMessage(
       targetUser,
-      currentWageConfig,
+      monthlyConfig,
       {
-        workedDays: metrics.workedDaysCount,
+        workedDays: metrics.daysPresentCount,
         workedHours: metrics.totalWorkedHours,
         overtimeHours: metrics.overtimeHours,
-        dailySalaryEarned: metrics.dailySalaryEarned,
-        hourlySalaryEarned: metrics.hourlySalaryEarned,
-        primeChantierEarned: metrics.primeChantierEarned,
+        dailySalaryEarned: metrics.baseGrossEarned,
+        hourlySalaryEarned: metrics.baseGrossEarned,
+        primeChantierEarned: metrics.primeChantier,
         totalEarned: metrics.totalGrossEarned,
         totalAdvancesPaid: metrics.totalPaid,
         netBalanceDue: metrics.balanceDue
@@ -390,13 +419,14 @@ export default function TeamWageLedger({
       latestPayment,
       settings.companyName
     );
-
-    openWhatsAppDirect(targetUser.phone || '', message, 'fiche_paie', targetUser.name);
+    const url = buildWhatsAppLink(targetUser.phone || '', message);
+    return { message, url };
   }
 
   // PRINT VIEW: OFFICIAL A4 PAYSLIP
   if (payslipUser) {
     const payslipMetrics = getUserMetrics(payslipUser);
+    const payslipWa = getPayslipWhatsAppPayload(payslipUser);
 
     return (
       <div className="bg-stone-100 min-h-screen py-6 px-2 sm:px-4 text-stone-900 font-sans print:p-0 print:bg-white text-left">
@@ -412,14 +442,25 @@ export default function TeamWageLedger({
           </button>
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => handleSendPayslipWhatsApp(payslipUser)}
+            <a
+              href={payslipWa.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                onLogWhatsApp?.({
+                  recipientName: payslipUser.name,
+                  recipientPhone: payslipUser.phone || 'Non spécifié',
+                  category: 'fiche_paie',
+                  messagePreview: payslipWa.message.slice(0, 120),
+                  directLinkUrl: payslipWa.url
+                });
+              }}
               className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold transition cursor-pointer shadow-xs flex items-center gap-1.5"
               title="Envoyer l'Avis de Salaire au Collaborateur par WhatsApp"
             >
               <MessageSquare className="w-3.5 h-3.5" />
               <span>Transmettre par WhatsApp</span>
-            </button>
+            </a>
             
             <button
               onClick={() => window.print()}
@@ -450,7 +491,7 @@ export default function TeamWageLedger({
                 Tél : {settings.phone || '033 51 848 75'} • Email : {settings.email || 'krukovtek@gmail.com'}
               </p>
               <p className="text-[9px] font-mono text-stone-500">
-                NIF : {settings.nif || '3001234567'} • STAT : {settings.stat || '12345 11 2020 0 12345'}
+                NIF : {settings.nif || '401 86 122 96'} • STAT : {settings.stat || '63122 12 2024 0 01200'}
               </p>
             </div>
 
@@ -694,6 +735,25 @@ export default function TeamWageLedger({
         </div>
       </div>
 
+      {statusNotice && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs text-emerald-800 font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{statusNotice}</span>
+        </div>
+      )}
+
+      {errorNotice && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 text-xs text-rose-800 font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorNotice}</span>
+          </div>
+          <button type="button" onClick={() => setErrorNotice('')} className="text-rose-700 hover:underline font-bold cursor-pointer">
+            Fermer
+          </button>
+        </div>
+      )}
+
       {/* SUBTAB 1: MONTHLY TEAM CLOSING & WAGE SUMMARY */}
       {activeTab === 'monthly_closing' && (
         <div className="space-y-4">
@@ -935,14 +995,29 @@ export default function TeamWageLedger({
                               <span>Fiche Paie</span>
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => handleSendPayslipWhatsApp(user)}
-                              className="p-1 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition cursor-pointer border border-emerald-200"
-                              title="Envoyer l'Avis de Salaire par WhatsApp"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                            </button>
+                            {(() => {
+                              const rowWa = getPayslipWhatsAppPayload(user);
+                              return (
+                                <a
+                                  href={rowWa.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => {
+                                    onLogWhatsApp?.({
+                                      recipientName: user.name,
+                                      recipientPhone: user.phone || 'Non spécifié',
+                                      category: 'fiche_paie',
+                                      messagePreview: rowWa.message.slice(0, 120),
+                                      directLinkUrl: rowWa.url
+                                    });
+                                  }}
+                                  className="p-1 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-lg transition cursor-pointer border border-emerald-200 inline-flex items-center justify-center"
+                                  title="Envoyer l'Avis de Salaire par WhatsApp"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" />
+                                </a>
+                              );
+                            })()}
 
                             {isAdmin && (
                               <button
@@ -1251,8 +1326,9 @@ export default function TeamWageLedger({
                 type="button"
                 onClick={() => setShowConfigModal(false)}
                 className="p-1 text-stone-400 hover:text-stone-700 rounded-lg cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -1330,8 +1406,9 @@ export default function TeamWageLedger({
                 type="button"
                 onClick={() => setShowRateModal(false)}
                 className="p-1 text-stone-400 hover:text-stone-700 rounded-lg cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -1423,8 +1500,9 @@ export default function TeamWageLedger({
                 type="button"
                 onClick={() => setShowPaymentModal(false)}
                 className="p-1 text-stone-400 hover:text-stone-700 rounded-lg cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 

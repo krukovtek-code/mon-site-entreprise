@@ -3,7 +3,6 @@ import { Invoice, Client, InvoiceItem, CompanySettings, DocumentHistoryEvent } f
 import InvoicePrint from './InvoicePrint';
 import { 
   formatAriary, 
-  formatWhatsAppPhone, 
   generateInvoiceWhatsAppMessage, 
   formatDateTimeFR,
   isOlderThanYears,
@@ -30,8 +29,13 @@ import {
   Check, 
   PlusCircle, 
   Sparkles,
-  CreditCard
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  X
 } from 'lucide-react';
+import { downloadInvoicePDF, downloadInvoiceDOCX } from '../services/documentGenerator';
+import { buildWhatsAppLink } from '../services/whatsappService';
 
 interface InvoicesProps {
   invoices: Invoice[];
@@ -70,6 +74,9 @@ export default function Invoices({
   // Payment Settlement Modal State
   const [settlingInvoice, setSettlingInvoice] = useState<Invoice | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'mvola' | 'orange_money' | 'airtel_money' | 'virement' | 'especes'>('mvola');
+  const [cancelConfirmInvoice, setCancelConfirmInvoice] = useState<Invoice | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<string>('');
+  const [errorBanner, setErrorBanner] = useState<string>('');
 
   // New Invoice Form State
   const [selectedClientId, setSelectedClientId] = useState('');
@@ -146,8 +153,9 @@ export default function Invoices({
 
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorBanner('');
     if (!selectedClientId) {
-      alert('Veuillez sélectionner un client.');
+      setErrorBanner('Veuillez sélectionner un client.');
       return;
     }
     setIsSubmitting(true);
@@ -191,17 +199,16 @@ export default function Invoices({
 
       await onAddInvoice(newInv);
       
-      // Reset form
       setShowAddForm(false);
       setSelectedClientId('');
       setItems([{ id: '1', description: '', unitPriceHT: 0, quantity: 1, vatRate: settings.vatRegime === 'assujetti' ? 20 : 0 }]);
       setNotes('');
+      setFeedbackBanner(`Facture ${newInv.id} créée avec succès.`);
 
-      // Open WhatsApp dialog
       openWhatsAppModal(newInv, 'client_send');
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la création de la facture.');
+      setErrorBanner('Erreur lors de la création de la facture.');
     } finally {
       setIsSubmitting(false);
     }
@@ -231,14 +238,11 @@ export default function Invoices({
     await onUpdateInvoice(updated);
     await onTriggerPaymentLogged(updated, paymentMethod);
     setSettlingInvoice(null);
-
-    if (confirm('Facture réglée avec succès ! Souhaitez-vous envoyer le Reçu de Paiement sur WhatsApp ?')) {
-      openWhatsAppModal(updated, 'payment_receipt');
-    }
+    setFeedbackBanner(`Facture ${updated.id} réglée avec succès.`);
+    openWhatsAppModal(updated, 'payment_receipt');
   };
 
   const handleCancelInvoice = async (invoice: Invoice) => {
-    if (!confirm(`Êtes-vous sûr de vouloir annuler la facture ${invoice.id} ?`)) return;
     const now = new Date();
     const newHistoryEvent: DocumentHistoryEvent = {
       timestamp: now.toISOString(),
@@ -254,6 +258,8 @@ export default function Invoices({
       status: 'cancelled',
       history: [...(invoice.history || []), newHistoryEvent]
     });
+    setCancelConfirmInvoice(null);
+    setFeedbackBanner(`Facture ${invoice.id} annulée.`);
   };
 
   const handleToggleArchive = async (invoice: Invoice) => {
@@ -277,7 +283,7 @@ export default function Invoices({
 
   const handleQuickClientAdd = async () => {
     if (!quickName.trim()) {
-      alert('Veuillez renseigner le nom du client.');
+      setErrorBanner('Veuillez renseigner le nom du client.');
       return;
     }
     const newId = `CLI-${Date.now().toString().slice(-4)}`;
@@ -309,13 +315,11 @@ export default function Invoices({
     }
   };
 
-  const sendWhatsApp = () => {
-    if (!whatsAppInvoice) return;
+  const getWhatsAppUrl = () => {
+    if (!whatsAppInvoice) return 'https://api.whatsapp.com/send';
     const phoneToUse = recipientPhone || settings.phone || '0335184875';
-    const cleanPhone = formatWhatsAppPhone(phoneToUse);
     const msg = generateInvoiceWhatsAppMessage(whatsAppInvoice, settings, whatsAppMode);
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+    return buildWhatsAppLink(phoneToUse, msg);
   };
 
   const copyWhatsApp = () => {
@@ -355,6 +359,23 @@ export default function Invoices({
 
   return (
     <div className="space-y-6 text-left" id="invoices-module">
+      {feedbackBanner && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs text-emerald-800 font-semibold flex items-center justify-between">
+          <span>{feedbackBanner}</span>
+          <button type="button" onClick={() => setFeedbackBanner('')} className="text-emerald-700 font-bold cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      {errorBanner && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 text-xs text-rose-800 font-semibold flex items-center justify-between">
+          <span>{errorBanner}</span>
+          <button type="button" onClick={() => setErrorBanner('')} className="text-rose-700 font-bold cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Print Modal */}
       {activePrintInvoice && (
         <InvoicePrint
@@ -724,8 +745,31 @@ export default function Invoices({
                             <History className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Print PDF */}
+                          {/* Export PDF */}
                           <button
+                            type="button"
+                            onClick={() => downloadInvoicePDF(invoice, settings, clients.find(c => c.id === invoice.clientId))}
+                            className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-lg text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
+                            title="Télécharger en PDF"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>PDF</span>
+                          </button>
+
+                          {/* Export Word DOCX */}
+                          <button
+                            type="button"
+                            onClick={() => void downloadInvoiceDOCX(invoice, settings, clients.find(c => c.id === invoice.clientId))}
+                            className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
+                            title="Télécharger en Word (.docx)"
+                          >
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>DOCX</span>
+                          </button>
+
+                          {/* Print Preview */}
+                          <button
+                            type="button"
                             onClick={() => setActivePrintInvoice(invoice)}
                             className="p-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-lg text-[10px] font-bold transition cursor-pointer"
                             title="Visualiser et Imprimer A4"
@@ -736,6 +780,7 @@ export default function Invoices({
                           {/* Settle Payment */}
                           {invoice.status === 'pending' && (
                             <button
+                              type="button"
                               onClick={() => setSettlingInvoice(invoice)}
                               className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer shadow-xs"
                             >
@@ -744,8 +789,20 @@ export default function Invoices({
                             </button>
                           )}
 
-                          {/* Archive toggle */}
+                          {/* Cancel / Archive */}
+                          {invoice.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => setCancelConfirmInvoice(invoice)}
+                              className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg transition cursor-pointer"
+                              title="Annuler la facture"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
                           <button
+                            type="button"
                             onClick={() => handleToggleArchive(invoice)}
                             className="p-1.5 text-stone-400 hover:text-stone-700 rounded-lg transition cursor-pointer"
                             title={invoice.archived ? "Désarchiver" : "Archiver"}
@@ -778,10 +835,12 @@ export default function Invoices({
                 <p className="text-xs text-stone-500">Client : {whatsAppInvoice.clientName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setWhatsAppInvoice(null)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -798,7 +857,7 @@ export default function Invoices({
                     whatsAppMode === 'client_send' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  📄 Facture Client
+                  Facture Client
                 </button>
                 <button
                   type="button"
@@ -810,7 +869,7 @@ export default function Invoices({
                     whatsAppMode === 'admin_alert' ? 'bg-stone-900 text-amber-400 shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  🚨 Alerte Direction (Admin)
+                  Alerte Direction (Admin)
                 </button>
                 <button
                   type="button"
@@ -819,7 +878,7 @@ export default function Invoices({
                     whatsAppMode === 'payment_receipt' ? 'bg-emerald-700 text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  🧾 Reçu de Paiement Certifié
+                  Reçu de Paiement Certifié
                 </button>
                 <button
                   type="button"
@@ -828,7 +887,7 @@ export default function Invoices({
                     whatsAppMode === 'reminder' ? 'bg-amber-700 text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  ⏳ Rappel d'Échéance
+                  Rappel d'Échéance
                 </button>
               </div>
             </div>
@@ -886,14 +945,15 @@ export default function Invoices({
                 <span>{copiedSuccess ? 'Copié !' : 'Copier le texte'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={sendWhatsApp}
+              <a
+                href={getWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer shadow-md"
               >
                 <Send className="w-4 h-4" />
                 <span>Ouvrir WhatsApp</span>
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -912,10 +972,12 @@ export default function Invoices({
                 <p className="text-xs text-stone-500">Client : {historyInvoice.clientName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setHistoryInvoice(null)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -966,10 +1028,12 @@ export default function Invoices({
                 <p className="text-xs text-stone-500 font-mono">{settlingInvoice.id} — {settlingInvoice.clientName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setSettlingInvoice(null)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -1016,6 +1080,57 @@ export default function Invoices({
               >
                 <Check className="w-4 h-4" />
                 Valider l'Encaissement
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRMATION ANNULATION FACTURE */}
+      {cancelConfirmInvoice && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-left border border-stone-200">
+            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Ban className="w-5 h-5 text-red-600" />
+                  Confirmer l'Annulation
+                </h3>
+                <p className="text-xs text-stone-500 font-mono">
+                  {cancelConfirmInvoice.id} - {cancelConfirmInvoice.clientName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelConfirmInvoice(null)}
+                className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-stone-700 leading-relaxed">
+              Voulez-vous vraiment annuler cette facture d'un montant de{' '}
+              <strong className="font-mono">{formatAriary(cancelConfirmInvoice.totalTTC)}</strong> ?
+              Cette opération sera consignée dans l'historique comptable.
+            </p>
+
+            <div className="pt-3 border-t border-stone-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelConfirmInvoice(null)}
+                className="px-3 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg text-xs font-bold cursor-pointer"
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCancelInvoice(cancelConfirmInvoice)}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <Ban className="w-4 h-4" />
+                Confirmer l'Annulation
               </button>
             </div>
           </div>

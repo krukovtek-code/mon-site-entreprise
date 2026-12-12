@@ -21,6 +21,7 @@ export default function Clients({ clients, onAddClient, onUpdateClient }: Client
   const [siret, setSiret] = useState('');
   const [vatNumber, setVatNumber] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorBanner, setErrorBanner] = useState('');
 
   const resetForm = () => {
     setName('');
@@ -65,9 +66,10 @@ export default function Clients({ clients, onAddClient, onUpdateClient }: Client
         await onAddClient(clientData);
       }
       resetForm();
+      setErrorBanner('');
     } catch (err) {
       console.error(err);
-      alert("Erreur lors de la sauvegarde du client.");
+      setErrorBanner("Erreur lors de la sauvegarde du client.");
     } finally {
       setIsSubmitting(false);
     }
@@ -115,6 +117,11 @@ export default function Clients({ clients, onAddClient, onUpdateClient }: Client
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {errorBanner && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs font-bold">
+                {errorBanner}
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-stone-700 uppercase mb-1">Nom du client / Raison sociale</label>

@@ -5,8 +5,9 @@ import BadgeCard from './BadgeCard';
 import DigitalSignatureModal from './DigitalSignatureModal';
 import { 
   buildMissionOrderWhatsAppMessage, 
-  openWhatsAppDirect 
+  buildWhatsAppLink 
 } from '../services/whatsappService';
+import { downloadMissionPDF, downloadMissionDOCX } from '../services/documentGenerator';
 import { 
   QrCode, 
   Phone, 
@@ -38,7 +39,10 @@ import {
   Layers,
   LayoutGrid,
   PenTool,
-  MessageSquare
+  MessageSquare,
+  Download,
+  FileSpreadsheet,
+  X
 } from 'lucide-react';
 
 interface MissionsAndBadgesProps {
@@ -133,10 +137,13 @@ export default function MissionsAndBadges({
     }
   };
 
+  const [missionBannerError, setMissionBannerError] = useState('');
+
   const handleSaveMission = async (e: React.FormEvent) => {
     e.preventDefault();
+    setMissionBannerError('');
     if (!clientName.trim() || !objectOfMission.trim() || !destination.trim() || !leadTechnicianId) {
-      alert('Veuillez renseigner le client, la destination, le chef de mission et l\'objet.');
+      setMissionBannerError('Veuillez renseigner le client, la destination, le chef de mission et l\'objet.');
       return;
     }
 
@@ -176,7 +183,7 @@ export default function MissionsAndBadges({
       setActivePrintMission(newOrder);
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la création de l\'ordre de mission.');
+      setMissionBannerError('Erreur lors de la création de l\'ordre de mission.');
     } finally {
       setIsSubmitting(false);
     }
@@ -408,21 +415,45 @@ export default function MissionsAndBadges({
             <ArrowLeft className="w-3.5 h-3.5" />
             Retour aux Ordres de Mission
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => {
-                const leadTech = userAccounts.find(u => u.id === activePrintMission.leadTechnicianId || u.name === activePrintMission.leadTechnicianName);
-                const msg = buildMissionOrderWhatsAppMessage(activePrintMission, settings.companyName);
-                openWhatsAppDirect(leadTech?.phone || '', msg, 'ordre_mission', activePrintMission.leadTechnicianName);
-              }}
-              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold transition cursor-pointer shadow-xs flex items-center gap-1.5"
-              title="Envoyer l'Ordre de Mission au Chef d'Équipe par WhatsApp"
+              type="button"
+              onClick={() => downloadMissionPDF(activePrintMission, settings)}
+              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>Transmettre par WhatsApp</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>PDF</span>
             </button>
 
             <button
+              type="button"
+              onClick={() => void downloadMissionDOCX(activePrintMission, settings)}
+              className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Word (.docx)</span>
+            </button>
+
+            {(() => {
+              const leadTech = userAccounts.find(u => u.id === activePrintMission.leadTechnicianId || u.name === activePrintMission.leadTechnicianName);
+              const msg = buildMissionOrderWhatsAppMessage(activePrintMission, settings.companyName);
+              const waHref = buildWhatsAppLink(leadTech?.phone || '', msg);
+              return (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold transition cursor-pointer shadow-xs flex items-center gap-1.5"
+                  title="Envoyer l'Ordre de Mission au Chef d'Équipe par WhatsApp"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>Transmettre par WhatsApp</span>
+                </a>
+              );
+            })()}
+
+            <button
+              type="button"
               onClick={() => window.print()}
               className="px-4 py-1.5 bg-[#541515] hover:bg-[#6e1c1c] text-white rounded text-xs font-bold transition cursor-pointer shadow-xs flex items-center gap-1.5"
             >
@@ -451,7 +482,7 @@ export default function MissionsAndBadges({
                 Tél : {settings.phone || '033 51 848 75'} • Email : {settings.email || 'tsinjomarkov0310@gmail.com'}
               </p>
               <p className="text-[9px] font-mono text-stone-500">
-                NIF : {settings.nif || '3001234567'} • STAT : {settings.stat || '12345 11 2020 0 12345'}
+                NIF : {settings.nif || '401 86 122 96'} • STAT : {settings.stat || '63122 12 2024 0 01200'}
               </p>
             </div>
 
@@ -602,10 +633,18 @@ export default function MissionsAndBadges({
             </div>
           </div>
 
-          {/* Footer note */}
-          <div className="border-t border-stone-200 pt-3 text-center text-[9px] text-stone-500 space-y-0.5">
-            <p>Ce document certifie que les personnes mentionnées sont mandatées par KRUKOV TEK pour effectuer les travaux désignés.</p>
-            <p className="font-mono">Fait à Antsirabe, le {activePrintMission.issueDate}</p>
+          {/* Soft Muted A4 Footer (Company info & legal articles) */}
+          <div className="border-t border-stone-200/80 bg-stone-50/70 backdrop-blur-[1px] rounded p-3 text-center text-[8px] text-stone-400/90 space-y-1 break-inside-avoid">
+            <p className="font-bold text-stone-500">
+              {(settings.companyName || 'KRUKOV TEK ANTSIRABE').toUpperCase()} — {settings.address || 'Antsirabe'} | Tél : {settings.phone || '033 51 848 75'} | {settings.email || 'krukovtek@gmail.com'}
+            </p>
+            <p className="font-mono text-stone-400">
+              NIF : {settings.nif || '401 86 122 96'} | STAT : {settings.stat || '63122 12 2024 0 01200'} | Fait à Antsirabe, le {activePrintMission.issueDate}
+            </p>
+            <div className="border-t border-stone-200/60 pt-1 text-[7px] text-stone-400/80 space-y-0.5 italic">
+              <p>Art. 1 (Mandat & Responsabilité - Loi n° 2003-036 / TGO Art. 123) : Les techniciens désignés agissent sous mandat officiel pour les prestations indiquées dans le présent ordre de mission.</p>
+              <p>Art. 2 (Confidentialité & Juridiction) : Tout manquement aux consignes de sécurité ou litige relève des règlements internes et, à défaut d'accord amiable, du Tribunal d'Antsirabe.</p>
+            </div>
           </div>
 
         </div>
@@ -1457,10 +1496,12 @@ export default function MissionsAndBadges({
               </div>
 
               <button
+                type="button"
                 onClick={() => setSelectedMissionDetail(null)}
                 className="p-1 text-stone-400 hover:text-stone-800 rounded transition cursor-pointer text-sm font-bold"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -1555,6 +1596,23 @@ export default function MissionsAndBadges({
                   </button>
                 )}
                 <button
+                  type="button"
+                  onClick={() => downloadMissionPDF(selectedMissionDetail, settings)}
+                  className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadMissionDOCX(selectedMissionDetail, settings)}
+                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded text-xs font-bold transition cursor-pointer flex items-center gap-1"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>DOCX</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     const ord = selectedMissionDetail;
                     setSelectedMissionDetail(null);
@@ -1585,12 +1643,20 @@ export default function MissionsAndBadges({
                     <p className="text-[10px] text-stone-500">Réf : {reference}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setShowNewMissionModal(false)}
                     className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                    aria-label="Fermer"
                   >
-                    ✕
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
+
+                {missionBannerError && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 text-xs text-rose-800 font-semibold">
+                    {missionBannerError}
+                  </div>
+                )}
 
                 <form onSubmit={handleSaveMission} className="space-y-3 text-xs">
                   

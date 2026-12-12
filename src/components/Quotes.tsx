@@ -26,9 +26,13 @@ import {
   User,
   Calendar,
   Building,
-  DollarSign
+  DollarSign,
+  Download,
+  X
 } from 'lucide-react';
-import { formatAriary, formatWhatsAppPhone, generateQuoteWhatsAppMessage, formatDateTimeFR } from '../utils';
+import { formatAriary, generateQuoteWhatsAppMessage, formatDateTimeFR } from '../utils';
+import { downloadQuotePDF, downloadQuoteDOCX } from '../services/documentGenerator';
+import { buildWhatsAppLink } from '../services/whatsappService';
 import QuotePrint from './QuotePrint';
 
 interface QuotesProps {
@@ -64,6 +68,8 @@ export default function Quotes({
 
   // History & Tracking Modal State
   const [historyQuote, setHistoryQuote] = useState<Quote | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<string>('');
+  const [errorBanner, setErrorBanner] = useState<string>('');
 
   // New Quote Form State
   const [selectedClientId, setSelectedClientId] = useState('');
@@ -140,8 +146,9 @@ export default function Quotes({
 
   const handleSaveQuote = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorBanner('');
     if (!selectedClientId) {
-      alert('Veuillez sélectionner un client.');
+      setErrorBanner('Veuillez sélectionner un client.');
       return;
     }
     setIsSubmitting(true);
@@ -185,17 +192,16 @@ export default function Quotes({
 
       await onAddQuote(newQuote);
       
-      // Reset form
       setShowAddForm(false);
       setSelectedClientId('');
       setItems([{ id: '1', description: '', unitPriceHT: 0, quantity: 1, vatRate: settings.vatRegime === 'assujetti' ? 20 : 0 }]);
       setNotes('');
+      setFeedbackBanner(`Devis ${newQuote.id} enregistré avec succès.`);
 
-      // Propose direct WhatsApp dispatch
       openWhatsAppModal(newQuote, 'client_send');
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la création du devis.');
+      setErrorBanner('Erreur lors de la création du devis.');
     } finally {
       setIsSubmitting(false);
     }
@@ -231,9 +237,8 @@ export default function Quotes({
     await onUpdateQuote(updated);
 
     if (newStatus === 'accepted') {
-      if (confirm('Le devis a été accepté ! Voulez-vous envoyer une notification WhatsApp de confirmation ?')) {
-        openWhatsAppModal(updated, 'accepted_notice');
-      }
+      setFeedbackBanner(`Devis ${quote.id} accepté.`);
+      openWhatsAppModal(updated, 'accepted_notice');
     }
   };
 
@@ -293,12 +298,12 @@ export default function Quotes({
 
     await onAddInvoice(newInvoice);
     await handleUpdateStatus(quote, 'invoiced');
-    alert(`Facture ${invoiceId} générée avec succès depuis le devis ${quote.id} !`);
+    setFeedbackBanner(`Facture ${invoiceId} générée avec succès depuis le devis ${quote.id}.`);
   };
 
   const handleQuickClientAdd = async () => {
     if (!quickName.trim()) {
-      alert('Veuillez renseigner le nom du client.');
+      setErrorBanner('Veuillez renseigner le nom du client.');
       return;
     }
     const newId = `CLI-${Date.now().toString().slice(-4)}`;
@@ -330,13 +335,11 @@ export default function Quotes({
     }
   };
 
-  const sendWhatsApp = () => {
-    if (!whatsAppQuote) return;
+  const getWhatsAppUrl = () => {
+    if (!whatsAppQuote) return 'https://api.whatsapp.com/send';
     const phoneToUse = recipientPhone || settings.phone || '0335184875';
-    const cleanPhone = formatWhatsAppPhone(phoneToUse);
     const msg = generateQuoteWhatsAppMessage(whatsAppQuote, settings, whatsAppMode);
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+    return buildWhatsAppLink(phoneToUse, msg);
   };
 
   const copyWhatsApp = () => {
@@ -378,6 +381,23 @@ export default function Quotes({
 
   return (
     <div className="space-y-6 text-left" id="quotes-module">
+      {feedbackBanner && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs text-emerald-800 font-semibold flex items-center justify-between">
+          <span>{feedbackBanner}</span>
+          <button type="button" onClick={() => setFeedbackBanner('')} className="text-emerald-700 font-bold cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      {errorBanner && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 text-xs text-rose-800 font-semibold flex items-center justify-between">
+          <span>{errorBanner}</span>
+          <button type="button" onClick={() => setErrorBanner('')} className="text-rose-700 font-bold cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Print View Modal */}
       {activePrintQuote && (
         <QuotePrint
@@ -752,8 +772,31 @@ export default function Quotes({
                             <History className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Print PDF */}
+                          {/* Export PDF */}
                           <button
+                            type="button"
+                            onClick={() => downloadQuotePDF(quote, settings, clients.find(c => c.id === quote.clientId))}
+                            className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-lg text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
+                            title="Télécharger en PDF"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>PDF</span>
+                          </button>
+
+                          {/* Export Word DOCX */}
+                          <button
+                            type="button"
+                            onClick={() => void downloadQuoteDOCX(quote, settings, clients.find(c => c.id === quote.clientId))}
+                            className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
+                            title="Télécharger en Word (.docx)"
+                          >
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>DOCX</span>
+                          </button>
+
+                          {/* Print Preview */}
+                          <button
+                            type="button"
                             onClick={() => setActivePrintQuote(quote)}
                             className="p-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-lg text-[10px] font-bold transition cursor-pointer"
                             title="Visualiser et Imprimer"
@@ -824,10 +867,12 @@ export default function Quotes({
                 <p className="text-xs text-stone-500">Client : {whatsAppQuote.clientName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setWhatsAppQuote(null)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -844,7 +889,7 @@ export default function Quotes({
                     whatsAppMode === 'client_send' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  📑 Devis Client
+                  Devis Client
                 </button>
                 <button
                   type="button"
@@ -856,7 +901,7 @@ export default function Quotes({
                     whatsAppMode === 'admin_alert' ? 'bg-stone-900 text-amber-400 shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  🚨 Alerte Direction (Admin)
+                  Alerte Direction (Admin)
                 </button>
                 <button
                   type="button"
@@ -865,7 +910,7 @@ export default function Quotes({
                     whatsAppMode === 'follow_up' ? 'bg-[#541515] text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  ⏳ Relance / Suivi Devis
+                  Relance / Suivi Devis
                 </button>
                 <button
                   type="button"
@@ -874,7 +919,7 @@ export default function Quotes({
                     whatsAppMode === 'accepted_notice' ? 'bg-emerald-700 text-white shadow-xs' : 'text-stone-700 hover:bg-stone-200'
                   }`}
                 >
-                  ✅ Accord / Validation
+                  Accord / Validation
                 </button>
               </div>
             </div>
@@ -932,14 +977,15 @@ export default function Quotes({
                 <span>{copiedSuccess ? 'Copié !' : 'Copier le texte'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={sendWhatsApp}
+              <a
+                href={getWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-2 transition cursor-pointer shadow-md"
               >
                 <Send className="w-4 h-4" />
                 <span>Ouvrir WhatsApp</span>
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -958,10 +1004,12 @@ export default function Quotes({
                 <p className="text-xs text-stone-500">Client : {historyQuote.clientName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setHistoryQuote(null)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 

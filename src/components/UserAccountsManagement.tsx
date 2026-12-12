@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { UserAccount, AccessLog, UserRole } from '../types';
-import { Camera, Trash2, Heart, Shield, Phone, UserCheck, FileSpreadsheet, AlertCircle, CheckCircle, Search, DollarSign, Edit, UserX } from 'lucide-react';
+import { Camera, Trash2, Heart, Phone, FileSpreadsheet, AlertCircle, CheckCircle, Search, DollarSign, X } from 'lucide-react';
 import { formatAriary } from '../utils';
 
 interface UserAccountsManagementProps {
@@ -58,6 +58,7 @@ export default function UserAccountsManagement({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string>('');
   const [bannerMessage, setBannerMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState<UserAccount | null>(null);
 
   // Filters for Access Logs
   const [logFilterRole, setLogFilterRole] = useState<string>('all');
@@ -119,7 +120,7 @@ export default function UserAccountsManagement({
   const handleOpenEdit = (user: UserAccount) => {
     setEditingUser(user);
     setUsername(user.username);
-    setPassword(user.password);
+    setPassword('');
     setName(user.name);
     setRole(user.role);
     setPhone(user.phone || '');
@@ -181,8 +182,13 @@ export default function UserAccountsManagement({
       return;
     }
 
-    if (!cleanPassword || cleanPassword.length < 3) {
+    if (!editingUser && (!cleanPassword || cleanPassword.length < 3)) {
       setFormError("Le mot de passe / code PIN doit comporter au moins 3 caractères.");
+      return;
+    }
+
+    if (editingUser && cleanPassword && cleanPassword.length < 3) {
+      setFormError("Le nouveau mot de passe / code PIN doit comporter au moins 3 caractères.");
       return;
     }
 
@@ -267,7 +273,7 @@ export default function UserAccountsManagement({
         const updated: UserAccount = {
           ...editingUser,
           username: cleanUsername,
-          password: cleanPassword,
+          password: cleanPassword || undefined,
           name: cleanName,
           role,
           phone: cleanPhone || undefined,
@@ -324,7 +330,7 @@ export default function UserAccountsManagement({
       setTimeout(() => setBannerMessage(null), 6000);
     } catch (err) {
       console.error(err);
-      setFormError("Erreur lors de l'enregistrement des modifications dans la base locale.");
+      setFormError(err instanceof Error ? err.message : "Erreur lors de l'enregistrement des modifications.");
     } finally {
       setIsSubmitting(false);
     }
@@ -347,7 +353,7 @@ export default function UserAccountsManagement({
     }
   };
 
-  const handleDeleteUser = async (user: UserAccount) => {
+  const handleDeleteUser = (user: UserAccount) => {
     if (user.id === currentUser.id || user.username.toLowerCase() === currentUser.username.toLowerCase()) {
       setBannerMessage({
         type: 'error',
@@ -358,22 +364,26 @@ export default function UserAccountsManagement({
     }
 
     if (!onDeleteUserAccount) return;
+    setDeleteConfirmUser(user);
+  };
 
-    if (window.confirm(`Voulez-vous supprimer définitivement le compte de ${user.name} (@${user.username}) ?`)) {
-      try {
-        await onDeleteUserAccount(user.id);
-        setBannerMessage({
-          type: 'success',
-          text: `Le compte de ${user.name} a été supprimé du système.`
-        });
-        setTimeout(() => setBannerMessage(null), 5000);
-      } catch (err) {
-        console.error(err);
-        setBannerMessage({
-          type: 'error',
-          text: 'Erreur lors de la suppression du compte.'
-        });
-      }
+  const confirmDeleteUser = async () => {
+    if (!deleteConfirmUser || !onDeleteUserAccount) return;
+    const target = deleteConfirmUser;
+    setDeleteConfirmUser(null);
+    try {
+      await onDeleteUserAccount(target.id);
+      setBannerMessage({
+        type: 'success',
+        text: `Le compte de ${target.name} a été supprimé du système.`
+      });
+      setTimeout(() => setBannerMessage(null), 5000);
+    } catch (err) {
+      console.error(err);
+      setBannerMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erreur lors de la suppression du compte.'
+      });
     }
   };
 
@@ -710,10 +720,11 @@ export default function UserAccountsManagement({
                     <p className="text-[10px] text-stone-500">Identifiants, rôle système, fiche médicale et grille salariale.</p>
                   </div>
                   <button
+                    type="button"
                     onClick={resetForm}
-                    className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer p-1"
+                    className="text-stone-400 hover:text-stone-700 cursor-pointer p-1"
                   >
-                    ✕
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
 
@@ -775,15 +786,15 @@ export default function UserAccountsManagement({
 
                     <div>
                       <label className="block text-[10px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                        Mot de passe / Code PIN : *
+                        {editingUser ? 'Nouveau mot de passe / PIN (optionnel) :' : 'Mot de passe / Code PIN : *'}
                       </label>
                       <input
-                        type="text"
-                        placeholder="Ex: 2026pass"
+                        type="password"
+                        placeholder={editingUser ? "Laisser vide pour conserver l'actuel" : "Ex: 2026pass"}
                         value={password}
                         onChange={e => setPassword(e.target.value)}
                         className="w-full px-2.5 py-1.5 bg-stone-50 border border-stone-200 rounded-lg text-xs font-mono font-bold"
-                        required
+                        required={!editingUser}
                       />
                     </div>
                   </div>
@@ -1042,6 +1053,35 @@ export default function UserAccountsManagement({
                   </div>
 
                 </form>
+              </div>
+            </div>
+          )}
+
+          {/* Modal: Delete Confirmation */}
+          {deleteConfirmUser && (
+            <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-xl border border-stone-200 text-left">
+                <h3 className="text-sm font-bold text-stone-950">Confirmer la suppression</h3>
+                <p className="text-xs text-stone-600">
+                  Voulez-vous supprimer définitivement le compte de{' '}
+                  <span className="font-bold text-stone-900">{deleteConfirmUser.name}</span> (@{deleteConfirmUser.username}) ?
+                </p>
+                <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteConfirmUser(null)}
+                    className="px-3 py-1.5 border border-stone-200 rounded-lg text-xs text-stone-600 hover:bg-stone-50 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmDeleteUser}
+                    className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Supprimer
+                  </button>
+                </div>
               </div>
             </div>
           )}

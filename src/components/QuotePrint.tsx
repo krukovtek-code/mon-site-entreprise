@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Quote, CompanySettings, Client } from '../types';
 import { formatAriary, numberToWordsFR } from '../utils';
 import { Printer, ArrowLeft, CheckCircle2, ShieldCheck, Phone, Mail, MapPin, Building2, CreditCard } from 'lucide-react';
+import { buildCompanyFooterSummary, LEGAL_FOOTER_ARTICLES } from '../services/documentGenerator';
 
 interface QuotePrintProps {
   quote: Quote;
@@ -94,8 +95,8 @@ export default function QuotePrint({ quote, settings, client, onClose }: QuotePr
                 <p>Email : {settings.email || "krukovtek@gmail.com"} • Tél : {settings.phone || "033 51 848 75"} / 038 85 430 13</p>
                 
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[9.5px] font-mono pt-0.5 text-stone-700">
-                  <span>NIF : <strong>{settings.nif || "4000123456"}</strong></span>
-                  <span>STAT : <strong>{settings.stat || "71120 11 2026 0 10045"}</strong></span>
+                  <span>NIF : <strong>{settings.nif || "401 86 122 96"}</strong></span>
+                  <span>STAT : <strong>{settings.stat || "63122 12 2024 0 01200"}</strong></span>
                   {settings.siret && <span>RCS : <strong>{settings.siret}</strong></span>}
                 </div>
               </div>
@@ -275,17 +276,19 @@ export default function QuotePrint({ quote, settings, client, onClose }: QuotePr
           </div>
         </div>
 
-        {/* Professional Micro Footer */}
-        <div className="border-t border-stone-200 pt-2 text-center text-[8.5px] text-stone-400 leading-tight space-y-0.2 break-inside-avoid mt-4">
-          <p className="font-bold text-stone-600">
-            {settings.companyName || "KRUKOV TEK"} — Bureau d'Ingénierie Électronique, Systèmes Solaires & Sécurité Industrielle
-          </p>
-          <p>
-            Siège : {settings.address || "Lot 0704b41BIS ANTSEVA, Antsirabe"} • Tél : {settings.phone || "033 51 848 75"} / 038 85 430 13 • Email : {settings.email || "krukovtek@gmail.com"}
+        {/* Soft Muted A4 Footer (Company info & legal articles) */}
+        <div className="border-t border-stone-200/80 bg-stone-50/70 backdrop-blur-[1px] rounded-b-lg px-3 py-2.5 text-center text-[8px] text-stone-400/90 leading-snug space-y-1 break-inside-avoid mt-4">
+          <p className="font-bold text-stone-500">
+            {buildCompanyFooterSummary(settings).companyLine}
           </p>
           <p className="font-mono text-stone-400">
-            NIF : {settings.nif || "4000123456"} • STAT : {settings.stat || "71120 11 2026 0 10045"} • Proposition technique et financière
+            {buildCompanyFooterSummary(settings).contactTaxLine}
           </p>
+          <div className="border-t border-stone-200/60 pt-1 text-[7px] text-stone-400/80 space-y-0.5 italic">
+            {LEGAL_FOOTER_ARTICLES.map((art, i) => (
+              <p key={i}>{art}</p>
+            ))}
+          </div>
         </div>
 
       </div>

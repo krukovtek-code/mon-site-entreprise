@@ -3,8 +3,9 @@ import { DailyFieldReport, SiteIncidentReport, UserAccount, CompanySettings } fr
 import { captureDeviceGPS, GPSResult } from '../utils';
 import { 
   buildIncidentAlertWhatsAppMessage, 
-  openWhatsAppDirect 
+  buildWhatsAppLink 
 } from '../services/whatsappService';
+import { downloadFieldReportPDF, downloadFieldReportDOCX } from '../services/documentGenerator';
 import { 
   Camera, 
   MapPin, 
@@ -21,7 +22,10 @@ import {
   Sliders,
   Send,
   Eye,
-  MessageSquare
+  MessageSquare,
+  Download,
+  FileSpreadsheet,
+  X
 } from 'lucide-react';
 
 interface FieldReportsAndIncidentsProps {
@@ -125,11 +129,15 @@ export default function FieldReportsAndIncidents({
     });
   };
 
+  const [statusNotice, setStatusNotice] = useState('');
+  const [errorNotice, setErrorNotice] = useState('');
+
   // Submit Daily Report
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorNotice('');
     if (!reportSiteName.trim() || !reportWorkDone.trim()) {
-      alert('Veuillez spécifier le chantier et détailler les travaux effectués.');
+      setErrorNotice('Veuillez spécifier le chantier et détailler les travaux effectués.');
       return;
     }
 
@@ -160,17 +168,16 @@ export default function FieldReportsAndIncidents({
       await onAddDailyReport(newReport);
       setShowNewReportModal(false);
       
-      // Reset form
       setReportSiteName('');
       setReportClientName('');
       setReportWorkDone('');
       setReportMaterials('');
       setReportPhotos([]);
       setReportGPS(null);
-      alert('Rapport journalier de chantier envoyé et archivé avec succès !');
+      setStatusNotice('Rapport journalier de chantier envoyé et archivé avec succès.');
     } catch (err) {
       console.error(err);
-      alert("Erreur lors de l'envoi du rapport.");
+      setErrorNotice("Erreur lors de l'envoi du rapport.");
     } finally {
       setIsSubmittingReport(false);
     }
@@ -179,8 +186,9 @@ export default function FieldReportsAndIncidents({
   // Submit Site Incident Alert
   const handleSubmitIncident = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorNotice('');
     if (!incidentTitle.trim() || !incidentSite.trim() || !incidentDesc.trim()) {
-      alert('Veuillez renseigner le titre du problème, le chantier et la description.');
+      setErrorNotice('Veuillez renseigner le titre du problème, le chantier et la description.');
       return;
     }
 
@@ -209,16 +217,15 @@ export default function FieldReportsAndIncidents({
       await onAddIncidentReport(newIncident);
       setShowNewIncidentModal(false);
       
-      // Reset
       setIncidentTitle('');
       setIncidentSite('');
       setIncidentDesc('');
       setIncidentPhoto('');
       setIncidentGPS(null);
-      alert('Alerte de problème sur site transmise immédiatement à la Direction et au Chef d\'équipe.');
+      setStatusNotice('Alerte de problème sur site transmise immédiatement à la Direction.');
     } catch (err) {
       console.error(err);
-      alert("Erreur lors de la transmission de l'incident.");
+      setErrorNotice("Erreur lors de la transmission de l'incident.");
     } finally {
       setIsSubmittingIncident(false);
     }
@@ -233,10 +240,10 @@ export default function FieldReportsAndIncidents({
       await onUpdateIncidentStatus(resolvingIncident.id, 'resolu', resolutionNotes.trim());
       setResolvingIncident(null);
       setResolutionNotes('');
-      alert('Problème marqué comme résolu.');
+      setStatusNotice('Problème marqué comme résolu.');
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la clôture.');
+      setErrorNotice('Erreur lors de la clôture.');
     }
   };
 
@@ -471,8 +478,8 @@ export default function FieldReportsAndIncidents({
                     )}
                   </div>
 
-                  {/* GPS & Footer */}
-                  <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-[10px] text-stone-500 font-mono">
+                  {/* GPS & Export Footer */}
+                  <div className="pt-2 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2 text-[10px] text-stone-500 font-mono">
                     {report.gpsCoordinates ? (
                       <a
                         href={`https://www.google.com/maps?q=${report.gpsCoordinates.latitude},${report.gpsCoordinates.longitude}`}
@@ -489,7 +496,24 @@ export default function FieldReportsAndIncidents({
                       <span className="text-stone-400">Position GPS non capturée</span>
                     )}
 
-                    <span className="text-stone-400 text-[9px]">Archivé Krukov Tek</span>
+                    <div className="flex items-center gap-1.5 font-sans">
+                      <button
+                        type="button"
+                        onClick={() => downloadFieldReportPDF(report, settings)}
+                        className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadFieldReportDOCX(report, settings)}
+                        className="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3 h-3" />
+                        <span>DOCX</span>
+                      </button>
+                    </div>
                   </div>
 
                 </div>
@@ -549,21 +573,25 @@ export default function FieldReportsAndIncidents({
                           ? 'bg-rose-100 text-rose-900 border border-rose-300'
                           : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
                       }`}>
-                        {inc.status === 'signale' ? '● En Attente / Non Résolu' : '✓ Résolu'}
+                        {inc.status === 'signale' ? 'En Attente / Non Résolu' : 'Résolu'}
                       </span>
 
-                      <button
-                        onClick={() => {
-                          const msg = buildIncidentAlertWhatsAppMessage(inc, settings.companyName);
-                          // Open WhatsApp with admin / safety contact
-                          openWhatsAppDirect(settings.phone || '0335184875', msg, 'incident', 'Urgence Krukov Tek');
-                        }}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold transition cursor-pointer flex items-center gap-1 shadow-xs"
-                        title="Diffuser l'alerte d'incident sur WhatsApp"
-                      >
-                        <MessageSquare className="w-3 h-3" />
-                        <span>Alerter WhatsApp</span>
-                      </button>
+                      {(() => {
+                        const msg = buildIncidentAlertWhatsAppMessage(inc, settings.companyName);
+                        const waHref = buildWhatsAppLink(settings.phone || '0335184875', msg);
+                        return (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold transition cursor-pointer flex items-center gap-1 shadow-xs"
+                            title="Diffuser l'alerte d'incident sur WhatsApp"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            <span>Alerter WhatsApp</span>
+                          </a>
+                        );
+                      })()}
 
                       {isSupervisor && inc.status === 'signale' && (
                         <button
@@ -643,12 +671,25 @@ export default function FieldReportsAndIncidents({
                 <p className="text-[10px] text-stone-500">Transmis par : {currentUser.name} ({currentUser.role})</p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowNewReportModal(false)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            {statusNotice && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-xs text-emerald-800 font-semibold">
+                {statusNotice}
+              </div>
+            )}
+            {errorNotice && (
+              <div className="bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 text-xs text-rose-800 font-semibold">
+                {errorNotice}
+              </div>
+            )}
 
             <form onSubmit={handleSubmitReport} className="space-y-3 text-xs">
               
@@ -832,12 +873,20 @@ export default function FieldReportsAndIncidents({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowNewIncidentModal(false)}
                 className="text-stone-400 hover:text-stone-700 text-xs font-bold cursor-pointer"
+                aria-label="Fermer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            {errorNotice && (
+              <div className="bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 text-xs text-rose-800 font-semibold">
+                {errorNotice}
+              </div>
+            )}
 
             <form onSubmit={handleSubmitIncident} className="space-y-3 text-xs">
               

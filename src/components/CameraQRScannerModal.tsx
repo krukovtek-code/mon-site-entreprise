@@ -45,6 +45,7 @@ export default function CameraQRScannerModal({
   const [isProcessingScan, setIsProcessingScan] = useState<boolean>(false);
   const [manualTab, setManualTab] = useState<'camera' | 'manual' | 'file'>('camera');
   const [searchFilter, setSearchFilter] = useState('');
+  const [scanError, setScanError] = useState('');
 
   const streamRef = useRef<MediaStream | null>(null);
   const animFrameIdRef = useRef<number | null>(null);
@@ -299,9 +300,10 @@ export default function CameraQRScannerModal({
           const imageData = ctx.getImageData(0, 0, img.width, img.height);
           const code = jsQR(imageData.data, imageData.width, imageData.height);
           if (code && code.data) {
+            setScanError('');
             handleDecodedQR(code.data);
           } else {
-            alert("Aucun QR code détecté sur cette image. Veuillez utiliser une photo plus nette et bien éclairée du badge.");
+            setScanError("Aucun QR code détecté sur cette image. Veuillez utiliser une photo plus nette et bien éclairée du badge.");
           }
         }
       };
@@ -572,6 +574,11 @@ export default function CameraQRScannerModal({
           {/* TAB 2: UPLOAD PHOTO FROM GALLERY / FILE */}
           {manualTab === 'file' && (
             <div className="space-y-3 text-center py-4">
+              {scanError && (
+                <div className="p-2.5 bg-rose-950 border border-rose-700 rounded-xl text-xs text-rose-200 font-semibold">
+                  {scanError}
+                </div>
+              )}
               <div className="border-2 border-dashed border-stone-700 rounded-2xl p-6 bg-stone-950/60 space-y-3">
                 <Upload className="w-8 h-8 text-amber-400 mx-auto" />
                 <div className="space-y-1">

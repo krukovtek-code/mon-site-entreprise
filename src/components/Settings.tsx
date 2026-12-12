@@ -58,9 +58,21 @@ export default function Settings({
   const [capitalInput, setCapitalInput] = useState<string>(capital.toString());
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [resetSuccess, setResetSuccess] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetError, setResetError] = useState('');
   const [importError, setImportError] = useState('');
   const [importSuccess, setImportSuccess] = useState(false);
+  const [pendingImportData, setPendingImportData] = useState<{
+    clients: any[];
+    invoices: any[];
+    quotes: any[];
+    transactions: any[];
+    capital: number;
+    companyName?: string;
+  } | null>(null);
   const [archiveExecutionResult, setArchiveExecutionResult] = useState<{
     archivedInvoices: number;
     archivedQuotes: number;
@@ -88,6 +100,7 @@ export default function Settings({
     e.preventDefault();
     setIsSaving(true);
     setSaveSuccess(false);
+    setSaveError('');
     try {
       await onSave(formData);
       onSaveCapital(parseFloat(capitalInput) || 0);
@@ -95,7 +108,7 @@ export default function Settings({
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la sauvegarde des paramètres.');
+      setSaveError('Erreur lors de la sauvegarde des paramètres.');
     } finally {
       setIsSaving(false);
     }
@@ -261,6 +274,7 @@ export default function Settings({
 
     setImportError('');
     setImportSuccess(false);
+    setPendingImportData(null);
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -270,28 +284,14 @@ export default function Settings({
           setImportError("Format de fichier de sauvegarde non valide. Les collections requises sont manquantes.");
           return;
         }
-        
-        const confirmImport = window.confirm(
-          `Êtes-vous sûr de vouloir importer cette sauvegarde ?\nAttention : Cette action écrasera toutes vos données locales actuelles par celles du fichier.`
-        );
-        if (!confirmImport) return;
-
-        onImportData({
+        setPendingImportData({
           clients: parsed.clients,
           invoices: parsed.invoices,
           quotes: parsed.quotes,
           transactions: parsed.transactions,
-          capital: parsed.capital || 0
+          capital: parsed.capital || 0,
+          companyName: parsed.companyName
         });
-
-        setImportSuccess(true);
-        if (parsed.companyName) {
-          setFormData({
-            ...formData,
-            companyName: parsed.companyName
-          });
-        }
-        setTimeout(() => setImportSuccess(false), 4000);
       } catch {
         setImportError("Erreur lors de la lecture du fichier JSON. Assurez-vous qu'il s'agit d'un fichier de sauvegarde correct.");
       }
@@ -299,19 +299,38 @@ export default function Settings({
     reader.readAsText(file);
   };
 
-  // Danger Reset Handler
-  const handleResetClick = () => {
-    const p1 = window.confirm("[ATTENTION DANGER] : Êtes-vous sûr de vouloir réinitialiser l'intégralité du compte à zéro ?\nCette opération effacera définitivement tous vos clients, devis, factures et écritures comptables.");
-    if (!p1) return;
+  const confirmImportBackup = () => {
+    if (!pendingImportData) return;
+    onImportData({
+      clients: pendingImportData.clients,
+      invoices: pendingImportData.invoices,
+      quotes: pendingImportData.quotes,
+      transactions: pendingImportData.transactions,
+      capital: pendingImportData.capital
+    });
+    if (pendingImportData.companyName) {
+      setFormData({
+        ...formData,
+        companyName: pendingImportData.companyName
+      });
+    }
+    setPendingImportData(null);
+    setImportSuccess(true);
+    setTimeout(() => setImportSuccess(false), 4000);
+  };
 
-    const p2 = window.prompt("Pour confirmer la suppression totale de vos données de Krukov Tek Antsirabe, veuillez saisir le mot : REINITIALISER");
-    if (p2?.trim().toUpperCase() !== "REINITIALISER") {
-      alert("Confirmation échouée. Les données restent intactes.");
+  // Danger Reset Handler
+  const handleConfirmReset = () => {
+    setResetError('');
+    if (resetConfirmText.trim().toUpperCase() !== 'REINITIALISER') {
+      setResetError('Confirmation invalide. Veuillez saisir exactement le mot REINITIALISER.');
       return;
     }
 
     onResetAllData();
     setCapitalInput('0');
+    setResetConfirmText('');
+    setShowResetConfirm(false);
     setResetSuccess(true);
     setTimeout(() => setResetSuccess(false), 5000);
   };
@@ -387,7 +406,7 @@ export default function Settings({
                 value={formData.nif || ''}
                 onChange={e => setFormData({ ...formData, nif: e.target.value })}
                 className="w-full px-3.5 py-2.5 bg-stone-50/50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#541515]/10 focus:border-[#541515] transition"
-                placeholder="Ex: 3001234567"
+                placeholder="Ex: 401 86 122 96"
               />
             </div>
             <div>
@@ -397,7 +416,7 @@ export default function Settings({
                 value={formData.stat || ''}
                 onChange={e => setFormData({ ...formData, stat: e.target.value })}
                 className="w-full px-3.5 py-2.5 bg-stone-50/50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#541515]/10 focus:border-[#541515] transition"
-                placeholder="Ex: 12345 11 2020 0 12345"
+                placeholder="Ex: 63122 12 2024 0 01200"
               />
             </div>
           </div>
@@ -762,6 +781,30 @@ export default function Settings({
             </div>
           </div>
 
+          {pendingImportData && (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
+              <p className="text-xs font-bold text-amber-900">
+                Confirmer l'importation de cette sauvegarde ({pendingImportData.clients.length} client(s), {pendingImportData.invoices.length} facture(s), {pendingImportData.quotes.length} devis, {pendingImportData.transactions.length} écriture(s)) ? Cette action remplacera les données actuelles.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingImportData(null)}
+                  className="px-3 py-1.5 bg-white border border-stone-200 text-stone-700 rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmImportBackup}
+                  className="px-4 py-1.5 bg-[#541515] text-white rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Confirmer la Restauration
+                </button>
+              </div>
+            </div>
+          )}
+
           {importSuccess && (
             <div className="p-3 bg-emerald-50 border border-emerald-100 text-emerald-850 text-xs rounded-xl font-bold flex items-center justify-center gap-2">
               <CheckCircle className="w-4 h-4 text-emerald-600" />
@@ -784,22 +827,59 @@ export default function Settings({
             <div className="space-y-1">
               <h2 className="text-base font-bold text-red-950">Zone de Danger : Réinitialisation Complète</h2>
               <p className="text-xs text-red-700 leading-relaxed max-w-xl font-medium">
-                Cette action supprimera instantanément et de manière irréversible toutes les écritures de Krukov Tek Antsirabe stockées localement : Clients, Devis, Factures, et Historique de Caisse.
+                Cette action supprimera instantanément et de manière irréversible toutes les écritures de Krukov Tek Antsirabe : Clients, Devis, Factures, et Historique de Caisse.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleResetClick}
-            className="px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Réinitialiser tout le compte à zéro
-          </button>
+
+          {showResetConfirm ? (
+            <div className="p-4 bg-white border border-red-200 rounded-xl space-y-3 max-w-lg">
+              <p className="text-xs font-bold text-red-900">
+                Pour confirmer la suppression totale, saisissez le mot REINITIALISER ci-dessous :
+              </p>
+              <input
+                type="text"
+                value={resetConfirmText}
+                onChange={e => setResetConfirmText(e.target.value)}
+                placeholder="REINITIALISER"
+                className="w-full px-3 py-2 border border-red-200 rounded-lg text-xs font-mono"
+              />
+              {resetError && <p className="text-xs font-bold text-red-600">{resetError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowResetConfirm(false);
+                    setResetConfirmText('');
+                    setResetError('');
+                  }}
+                  className="px-3 py-1.5 bg-stone-100 text-stone-700 rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmReset}
+                  className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Confirmer la Réinitialisation
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowResetConfirm(true)}
+              className="px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Réinitialiser tout le compte à zéro
+            </button>
+          )}
 
           {resetSuccess && (
-            <div className="p-3 bg-red-100 text-red-900 border border-red-200 text-xs rounded-xl text-center font-bold animate-pulse">
-              Le compte a été réinitialisé à zéro avec succès. Vous pouvez configurer un nouveau départ !
+            <div className="p-3 bg-red-100 text-red-900 border border-red-200 text-xs rounded-xl text-center font-bold">
+              Le compte a été réinitialisé à zéro avec succès. Vous pouvez configurer un nouveau départ.
             </div>
           )}
         </div>
@@ -808,16 +888,22 @@ export default function Settings({
           <button
             type="submit"
             disabled={isSaving}
-            className="px-6 py-3.5 bg-stone-950 hover:bg-[#541515] text-white font-bold rounded-xl text-sm shadow-lg transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5 animate-pulse"
+            className="px-6 py-3.5 bg-stone-950 hover:bg-[#541515] text-white font-bold rounded-xl text-sm shadow-lg transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
           >
             {isSaving ? 'Enregistrement...' : 'Enregistrer toutes les configurations'}
           </button>
         </div>
 
+        {saveError && (
+          <div className="p-3 bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl text-center font-bold">
+            {saveError}
+          </div>
+        )}
+
         {saveSuccess && (
-          <div className="p-3 bg-emerald-50 border border-emerald-100 text-emerald-850 text-sm rounded-xl text-center font-bold flex items-center justify-center gap-2 animate-fade-in shadow-inner">
+          <div className="p-3 bg-emerald-50 border border-emerald-100 text-emerald-850 text-sm rounded-xl text-center font-bold flex items-center justify-center gap-2">
             <CheckCircle className="w-4 h-4 text-emerald-600" />
-            Configuration et capital sauvegardés localement avec succès !
+            Configuration et capital sauvegardés avec succès.
           </div>
         )}
       </form>

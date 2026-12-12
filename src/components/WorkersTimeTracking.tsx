@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Worker, TimePunch, CompanySettings, UserAccount } from '../types';
 import { generatePunchHash, captureDeviceGPS, GPSResult } from '../utils';
+import { api } from '../services/api';
 import CameraQRScannerModal from './CameraQRScannerModal';
 import { 
   QrCode, 
@@ -20,25 +21,27 @@ interface WorkersTimeTrackingProps {
   workers: Worker[];
   timePunches: TimePunch[];
   onAddPunch: (punch: TimePunch) => Promise<void>;
-  onAddWorker: (worker: Worker) => Promise<void>;
-  onToggleWorkerActive: (workerId: string) => Promise<void>;
+  onAddWorker?: (worker: Worker) => Promise<void>;
+  onToggleWorkerActive?: (workerId: string) => Promise<void>;
   settings: CompanySettings;
   currentUser?: UserAccount;
   userAccounts?: UserAccount[];
+  isTerminalMode?: boolean;
+  onTerminalPunchSuccess?: (punch: TimePunch) => void;
 }
 
 export default function WorkersTimeTracking({
   workers,
   timePunches,
   onAddPunch,
-  onAddWorker,
-  onToggleWorkerActive,
   settings,
   currentUser,
-  userAccounts = []
+  userAccounts = [],
+  isTerminalMode = false,
+  onTerminalPunchSuccess
 }: WorkersTimeTrackingProps) {
   // Access control - ONLY admin can supervise other people's pointages
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = currentUser?.role === 'admin' && !isTerminalMode;
   const [activeView, setActiveView] = useState<'pointage' | 'supervision'>('pointage');
 
   // Real-time clock
@@ -153,66 +156,84 @@ export default function WorkersTimeTracking({
       return;
     }
 
-    // Verify PIN if manual and not already logged in
-    if (method === 'pin_manuel') {
-      const isDirectlyLoggedIn = currentUser && (currentUser.id === staff.id || currentUser.name.toLowerCase() === staff.name.toLowerCase());
-      if (!isDirectlyLoggedIn && staff.pinCode && staff.pinCode !== pinCode.trim()) {
-        setPunchFeedback({ success: false, message: 'Code PIN incorrect. Veuillez saisir votre code personnel valide.' });
-        return;
-      }
+    if ((isTerminalMode || !currentUser) && method === 'pin_manuel' && !pinCode.trim()) {
+      setPunchFeedback({ success: false, message: 'Veuillez saisir votre mot de passe ou code PIN pour valider le pointage sur la borne.' });
+      return;
     }
 
     setIsSubmitting(true);
     try {
-      // Ensure GPS is captured
       let gpsLoc = currentGPS;
       if (!gpsLoc) {
         gpsLoc = await captureDeviceGPS();
         setCurrentGPS(gpsLoc);
       }
 
-      const now = new Date();
-      const dateStr = now.toISOString().split('T')[0];
-      const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      const isoTimestamp = now.toISOString();
       const finalSite = siteLocation === 'autre' ? (customSite.trim() || 'Chantier Extérieur') : siteLocation;
       const effectiveType = forcedPunchType || punchType;
 
-      // Generate Cryptographic Immutable Tamper-Proof Seal
-      const immutableHash = generatePunchHash(staff.id, isoTimestamp, finalSite, effectiveType);
+      if (isTerminalMode || !currentUser) {
+        const res = await api.submitTerminalPunch({
+          workerId: staff.id,
+          pin: method === 'pin_manuel' ? pinCode.trim() : undefined,
+          type: effectiveType,
+          siteLocation: finalSite,
+          taskNote: taskNote.trim() || undefined,
+          gpsLatitude: gpsLoc.latitude,
+          gpsLongitude: gpsLoc.longitude,
+          gpsAccuracy: gpsLoc.accuracy,
+          gpsAddress: gpsLoc.locationLabel,
+          scanMethod: method
+        });
+        onTerminalPunchSuccess?.(res.punch);
+        setPunchFeedback({
+          success: true,
+          message: `Pointage ${effectiveType === 'arrivee' ? "d'Arrivée" : effectiveType === 'depart' ? 'de Départ' : 'de Chantier'} validé sur la borne (${method === 'qr_badge' ? 'Scan QR Badge' : 'Code PIN'}) !`,
+          punch: res.punch
+        });
+      } else {
+        const now = new Date();
+        const dateStr = now.toISOString().split('T')[0];
+        const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const isoTimestamp = now.toISOString();
+        const immutableHash = generatePunchHash(staff.id, isoTimestamp, finalSite, effectiveType);
 
-      const punch: TimePunch = {
-        id: `PCH-${Date.now().toString().slice(-8)}`,
-        workerId: staff.id,
-        workerName: staff.name,
-        type: effectiveType,
-        date: dateStr,
-        time: timeStr,
-        isoTimestamp,
-        siteLocation: finalSite,
-        taskNote: taskNote.trim() || undefined,
-        immutableHash,
-        scanMethod: method,
-        gpsLatitude: gpsLoc.latitude,
-        gpsLongitude: gpsLoc.longitude,
-        gpsAccuracy: gpsLoc.accuracy,
-        gpsAddress: gpsLoc.locationLabel
-      };
+        const punch: TimePunch = {
+          id: `PCH-${Date.now().toString().slice(-8)}`,
+          workerId: staff.id,
+          workerName: staff.name,
+          type: effectiveType,
+          date: dateStr,
+          time: timeStr,
+          isoTimestamp,
+          siteLocation: finalSite,
+          taskNote: taskNote.trim() || undefined,
+          immutableHash,
+          scanMethod: method,
+          gpsLatitude: gpsLoc.latitude,
+          gpsLongitude: gpsLoc.longitude,
+          gpsAccuracy: gpsLoc.accuracy,
+          gpsAddress: gpsLoc.locationLabel
+        };
 
-      await onAddPunch(punch);
+        await onAddPunch(punch);
 
-      setPunchFeedback({
-        success: true,
-        message: `Pointage ${effectiveType === 'arrivee' ? "d'Arrivée" : effectiveType === 'depart' ? 'de Départ' : 'de Chantier'} validé avec succès (${method === 'qr_badge' ? 'Scan QR Badge' : 'Code PIN'}) !`,
-        punch
-      });
+        setPunchFeedback({
+          success: true,
+          message: `Pointage ${effectiveType === 'arrivee' ? "d'Arrivée" : effectiveType === 'depart' ? 'de Départ' : 'de Chantier'} validé avec succès (${method === 'qr_badge' ? 'Scan QR Badge' : 'Code PIN'}) !`,
+          punch
+        });
+      }
 
       setPinCode('');
       setTaskNote('');
       setCustomSite('');
     } catch (err) {
       console.error(err);
-      setPunchFeedback({ success: false, message: "Erreur technique lors de l'enregistrement du pointage." });
+      setPunchFeedback({
+        success: false,
+        message: err instanceof Error ? err.message : "Erreur technique lors de l'enregistrement du pointage."
+      });
     } finally {
       setIsSubmitting(false);
     }

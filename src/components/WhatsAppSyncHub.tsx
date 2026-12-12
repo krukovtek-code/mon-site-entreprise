@@ -1,50 +1,50 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  WhatsAppConfig, 
-  WhatsAppMessageLog, 
-  UserAccount, 
-  CompanySettings, 
-  MonthlyWageConfig, 
-  Invoice, 
-  Quote, 
-  MissionOrder, 
-  SiteIncidentReport, 
-  DailyFieldReport, 
-  TimePunch 
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  WhatsAppConfig,
+  WhatsAppMessageLog,
+  UserAccount,
+  CompanySettings,
+  MonthlyWageConfig,
+  WorkerSalaryPayment,
+  Invoice,
+  Quote,
+  MissionOrder,
+  SiteIncidentReport,
+  DailyFieldReport,
+  TimePunch,
+  DocumentRecord,
 } from '../types';
-import { 
-  getWhatsAppConfig, 
-  saveWhatsAppConfig, 
-  getWhatsAppLogs, 
-  openWhatsAppDirect, 
-  formatMadagascarPhone, 
+import {
+  DEFAULT_WHATSAPP_CONFIG,
+  buildWhatsAppLink,
+  formatMadagascarPhone,
   formatPhoneDisplay,
   buildSalarySlipWhatsAppMessage,
   buildMissionOrderWhatsAppMessage,
   buildInvoiceWhatsAppMessage,
   buildQuoteWhatsAppMessage,
   buildIncidentAlertWhatsAppMessage,
-  buildDailyReportWhatsAppMessage,
-  buildTimePunchNotificationWhatsAppMessage
+  buildTimePunchNotificationWhatsAppMessage,
 } from '../services/whatsappService';
-import { 
-  MessageSquare, 
-  CheckCircle2, 
-  Send, 
-  QrCode, 
-  Smartphone, 
-  Settings as SettingsIcon, 
-  RefreshCw, 
-  ExternalLink, 
-  Copy, 
-  ShieldCheck, 
+import { api } from '../services/api';
+import {
+  MessageSquare,
+  CheckCircle2,
+  Send,
+  QrCode,
+  Smartphone,
+  Settings as SettingsIcon,
+  ExternalLink,
+  Copy,
+  ShieldCheck,
   AlertCircle,
   FileText,
   DollarSign,
   Briefcase,
   AlertTriangle,
   Clock,
-  UserCheck
+  CheckCheck,
+  Cloud,
 } from 'lucide-react';
 
 interface WhatsAppSyncHubProps {
@@ -57,6 +57,19 @@ interface WhatsAppSyncHubProps {
   siteIncidents?: SiteIncidentReport[];
   dailyReports?: DailyFieldReport[];
   timePunches?: TimePunch[];
+  wageConfigs?: MonthlyWageConfig[];
+  salaryPayments?: WorkerSalaryPayment[];
+  documents?: DocumentRecord[];
+  whatsappConfig?: WhatsAppConfig;
+  whatsappLogs?: WhatsAppMessageLog[];
+  onSaveConfig?: (cfg: WhatsAppConfig) => Promise<void>;
+  onLogMessage?: (payload: {
+    recipientName: string;
+    recipientPhone: string;
+    category: WhatsAppMessageLog['category'];
+    messagePreview: string;
+    directLinkUrl: string;
+  }) => Promise<void>;
   onClose?: () => void;
 }
 
@@ -68,189 +81,321 @@ export default function WhatsAppSyncHub({
   quotes = [],
   missionOrders = [],
   siteIncidents = [],
-  dailyReports = [],
   timePunches = [],
-  onClose
+  wageConfigs = [],
+  salaryPayments = [],
+  documents = [],
+  whatsappConfig,
+  whatsappLogs = [],
+  onSaveConfig,
+  onLogMessage,
+  onClose,
 }: WhatsAppSyncHubProps) {
-  const [config, setConfig] = useState<WhatsAppConfig>(getWhatsAppConfig());
-  const [logs, setLogs] = useState<WhatsAppMessageLog[]>(getWhatsAppLogs());
+  const [config, setConfig] = useState<WhatsAppConfig>(whatsappConfig || DEFAULT_WHATSAPP_CONFIG);
   const [activeSubTab, setActiveSubTab] = useState<'dispatcher' | 'automations' | 'history' | 'qrcode'>('dispatcher');
-  
+
+  useEffect(() => {
+    if (whatsappConfig) {
+      setConfig(whatsappConfig);
+    }
+  }, [whatsappConfig]);
+
   // Dispatcher state
   const [recipientType, setRecipientType] = useState<'worker' | 'custom' | 'admin'>('worker');
-  const [selectedWorkerId, setSelectedWorkerId] = useState<string>(userAccounts[0]?.id || '');
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string>(userAccounts[0]?.id || currentUser.id);
   const [customPhone, setCustomPhone] = useState<string>('');
   const [customName, setCustomName] = useState<string>('');
-  const [messageCategory, setMessageCategory] = useState<'fiche_paie' | 'ordre_mission' | 'facture' | 'devis' | 'incident' | 'pointage' | 'libre'>('fiche_paie');
-  
-  // Custom message body or generated preview
+  const [messageCategory, setMessageCategory] = useState<
+    'fiche_paie' | 'ordre_mission' | 'facture' | 'devis' | 'incident' | 'pointage' | 'libre'
+  >('fiche_paie');
+
+  // Specific entity selection for real records
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>(invoices[0]?.id || '');
+  const [selectedQuoteId, setSelectedQuoteId] = useState<string>(quotes[0]?.id || '');
+  const [selectedMissionId, setSelectedMissionId] = useState<string>(missionOrders[0]?.id || '');
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string>(siteIncidents[0]?.id || '');
+  const [selectedPunchId, setSelectedPunchId] = useState<string>(timePunches[0]?.id || '');
+  const [attachedDocumentId, setAttachedDocumentId] = useState<string>('');
+
   const [generatedMessage, setGeneratedMessage] = useState<string>('');
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [saveNotification, setSaveNotification] = useState<string>('');
+  const [errorBanner, setErrorBanner] = useState<string>('');
+  const [isSendingCloud, setIsSendingCloud] = useState<boolean>(false);
 
-  // Update generated message when selections change
-  useEffect(() => {
-    const targetWorker = userAccounts.find(w => w.id === selectedWorkerId) || userAccounts[0];
-    
-    if (messageCategory === 'fiche_paie' && targetWorker) {
-      const mockMonthlyConfig: MonthlyWageConfig = {
-        monthKey: '2026-08',
-        monthLabel: 'Août 2026',
+  const showNotice = (msg: string) => {
+    setErrorBanner('');
+    setSaveNotification(msg);
+    setTimeout(() => setSaveNotification(''), 3500);
+  };
+
+  // Compute genuine salary summary for a worker from SQLite records
+  const computeRealWorkerSalary = (worker: UserAccount) => {
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const monthName = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(new Date());
+    const activeWageConfig: MonthlyWageConfig =
+      wageConfigs.find((c) => c.monthKey === monthKey) || {
+        monthKey,
+        monthLabel: `Mois de ${monthName}`,
         workingDaysTarget: 22,
         standardHoursPerDay: 8,
         overtimeRateMultiplier: 1.25,
         primeChantierDefault: 5000,
         updatedAt: new Date().toISOString(),
-        updatedBy: currentUser.name
+        updatedBy: currentUser.name,
       };
 
-      const mockSummary = {
-        workedDays: 21,
-        workedHours: 168,
-        overtimeHours: 6,
-        dailySalaryEarned: (targetWorker.dailyRate || 35000) * 21,
-        hourlySalaryEarned: 0,
-        primeChantierEarned: 25000,
-        totalEarned: (targetWorker.dailyRate || 35000) * 21 + 25000,
-        totalAdvancesPaid: 150000,
-        netBalanceDue: ((targetWorker.dailyRate || 35000) * 21 + 25000) - 150000
-      };
+    const userPunches = timePunches.filter(
+      (p) =>
+        (p.workerId === worker.id || p.workerName.toLowerCase() === worker.name.toLowerCase()) &&
+        p.date.startsWith(monthKey)
+    );
+    const userPayments = salaryPayments.filter(
+      (p) =>
+        (p.workerId === worker.id || (worker.matricule && p.matricule === worker.matricule)) &&
+        p.date.startsWith(monthKey)
+    );
 
-      setGeneratedMessage(buildSalarySlipWhatsAppMessage(targetWorker, mockMonthlyConfig, mockSummary, undefined, settings.companyName));
+    const dayMap = new Map<string, TimePunch[]>();
+    userPunches.forEach((p) => {
+      const list = dayMap.get(p.date) || [];
+      list.push(p);
+      dayMap.set(p.date, list);
+    });
+
+    let totalWorkedMinutes = 0;
+    let workedDays = 0;
+    let fieldDays = 0;
+
+    dayMap.forEach((punches) => {
+      const sorted = [...punches].sort((a, b) => a.time.localeCompare(b.time));
+      if (sorted.some((p) => p.type === 'arrivee')) workedDays++;
+      if (sorted.some((p) => p.type === 'chantier' || p.siteLocation.toLowerCase().includes('chantier'))) fieldDays++;
+      let arrival: Date | null = null;
+      sorted.forEach((p) => {
+        const dt = new Date(`${p.date}T${p.time}`);
+        if (p.type === 'arrivee') {
+          arrival = dt;
+        } else if (p.type === 'depart' && arrival) {
+          const diff = dt.getTime() - arrival.getTime();
+          if (diff > 0 && diff < 16 * 3600 * 1000) {
+            totalWorkedMinutes += Math.round(diff / 60000);
+          }
+          arrival = null;
+        }
+      });
+    });
+
+    const workedHours = totalWorkedMinutes / 60;
+    const targetHours = activeWageConfig.workingDaysTarget * activeWageConfig.standardHoursPerDay;
+    const overtimeHours = Math.max(0, workedHours - targetHours);
+    const dailyRate = worker.dailyRate || 35000;
+    const hourlyRate = worker.hourlyRate || 5000;
+    const rateType = worker.rateType || 'journalier';
+
+    let baseEarned = 0;
+    if (rateType === 'journalier') {
+      baseEarned = workedDays * dailyRate;
+    } else if (rateType === 'mensuel') {
+      const baseMonthly = worker.monthlyBaseSalary || 350000;
+      baseEarned =
+        activeWageConfig.workingDaysTarget > 0 && workedDays < activeWageConfig.workingDaysTarget
+          ? Math.round((baseMonthly / activeWageConfig.workingDaysTarget) * workedDays)
+          : baseMonthly;
+    } else {
+      baseEarned = Math.round(workedHours * hourlyRate);
+    }
+
+    const primeChantierEarned = fieldDays * activeWageConfig.primeChantierDefault;
+    const overtimeBonus = Math.round(
+      overtimeHours * (hourlyRate * (activeWageConfig.overtimeRateMultiplier - 1))
+    );
+    const totalEarned = baseEarned + primeChantierEarned + overtimeBonus;
+    const totalAdvancesPaid = userPayments.reduce((s, p) => s + p.amount, 0);
+    const netBalanceDue = totalEarned - totalAdvancesPaid;
+
+    return {
+      config: activeWageConfig,
+      latestPayment: userPayments[0],
+      summary: {
+        workedDays,
+        workedHours,
+        overtimeHours,
+        dailySalaryEarned: baseEarned,
+        hourlySalaryEarned: baseEarned,
+        primeChantierEarned,
+        totalEarned,
+        totalAdvancesPaid,
+        netBalanceDue,
+      },
+    };
+  };
+
+  // Update generated message whenever source selections change
+  useEffect(() => {
+    const targetWorker = userAccounts.find((w) => w.id === selectedWorkerId) || userAccounts[0] || currentUser;
+    let body = '';
+
+    if (messageCategory === 'fiche_paie') {
+      const { config: wageCfg, summary, latestPayment } = computeRealWorkerSalary(targetWorker);
+      body = buildSalarySlipWhatsAppMessage(targetWorker, wageCfg, summary, latestPayment, settings.companyName);
     } else if (messageCategory === 'ordre_mission') {
-      const latestMission = missionOrders[0] || {
-        id: 'ODM-2026-001',
-        reference: 'ODM-2026-001',
-        issueDate: new Date().toISOString().split('T')[0],
-        startDate: '2026-08-20',
-        endDate: '2026-08-24',
-        destination: 'Site Solaire Vatofotsy, Antsirabe',
-        clientName: 'Industrie Agro-Madagascar',
-        objectOfMission: 'Installation panneaux solaires 15kVA et onduleurs hybrides',
-        leadTechnicianId: targetWorker?.id || 'USR-01',
-        leadTechnicianName: targetWorker?.name || 'Chef Technicien',
-        assignedWorkerIds: [],
-        assignedWorkerNames: ['Andry R.', 'Tojo K.'],
-        transportMode: 'Véhicule de service Krukov Tek',
-        vehiclePlate: '9822 TBG',
-        allocatedExpenses: 180000,
-        equipmentList: 'Onduleurs Growatt 5kW, 24 panneaux 550W, Pinces à sertir MC4, Multimètre',
-        signedBy: 'TSINJO Anderson - Directeur Général',
-        status: 'en_cours'
-      };
-      setGeneratedMessage(buildMissionOrderWhatsAppMessage(latestMission, settings.companyName));
+      const mission = missionOrders.find((m) => m.id === selectedMissionId) || missionOrders[0];
+      if (!mission) {
+        body = `Aucun ordre de mission enregistré dans la base. Créez d'abord un ordre de mission ou utilisez Message Libre.`;
+      } else {
+        body = buildMissionOrderWhatsAppMessage(mission, settings.companyName);
+      }
     } else if (messageCategory === 'facture') {
-      const latestInvoice = invoices[0] || {
-        id: 'F2026-001',
-        clientId: 'CLI-01',
-        clientName: 'Entreprise Industrielle d\'Antsirabe',
-        issueDate: new Date().toISOString().split('T')[0],
-        dueDate: '2026-09-15',
-        items: [
-          { id: '1', description: 'Fourniture & Pose kit solaire autonome 10kVA', quantity: 1, unitPriceHT: 8500000, totalHT: 8500000 },
-          { id: '2', description: 'Câblage structuré blindé Cat6 & Baie 19 pouces', quantity: 1, unitPriceHT: 2400000, totalHT: 2400000 }
-        ],
-        totalHT: 10900000,
-        totalTTC: 10900000,
-        totalVAT: 0,
-        status: 'validated'
-      };
-      setGeneratedMessage(buildInvoiceWhatsAppMessage(latestInvoice, settings));
+      const invoice = invoices.find((i) => i.id === selectedInvoiceId) || invoices[0];
+      if (!invoice) {
+        body = `Aucune facture enregistrée dans la base. Créez d'abord une facture ou utilisez Message Libre.`;
+      } else {
+        body = buildInvoiceWhatsAppMessage(invoice, settings);
+      }
     } else if (messageCategory === 'devis') {
-      const latestQuote = quotes[0] || {
-        id: 'D2026-001',
-        clientId: 'CLI-02',
-        clientName: 'Société Textile Vakinankaratra',
-        issueDate: new Date().toISOString().split('T')[0],
-        validUntil: '2026-09-30',
-        items: [
-          { id: '1', description: 'Audit énergétique et dimensionnement centrale photovoltaïque', quantity: 1, unitPriceHT: 1200000, totalHT: 1200000 }
-        ],
-        totalHT: 1200000,
-        totalTTC: 1200000,
-        totalVAT: 0,
-        status: 'sent'
-      };
-      setGeneratedMessage(buildQuoteWhatsAppMessage(latestQuote, settings));
+      const quote = quotes.find((q) => q.id === selectedQuoteId) || quotes[0];
+      if (!quote) {
+        body = `Aucun devis enregistré dans la base. Créez d'abord un devis ou utilisez Message Libre.`;
+      } else {
+        body = buildQuoteWhatsAppMessage(quote, settings);
+      }
     } else if (messageCategory === 'incident') {
-      const latestIncident = siteIncidents[0] || {
-        id: 'INC-2026-001',
-        siteName: 'Chantier Réseau Usine Star Antsirabe',
-        reportedByName: targetWorker?.name || currentUser.name,
-        reportedByRole: targetWorker?.role || currentUser.role,
-        reportedById: targetWorker?.id || currentUser.id,
-        date: new Date().toISOString().split('T')[0],
-        time: '14:20:00',
-        severity: 'haute',
-        title: 'Sectionnement câble fibre optique par engin de terrassement',
-        description: 'La liaison principale reliant le bâtiment administratif au local serveur a été arrachée.',
-        status: 'en_cours'
-      };
-      setGeneratedMessage(buildIncidentAlertWhatsAppMessage(latestIncident, settings.companyName));
+      const incident = siteIncidents.find((i) => i.id === selectedIncidentId) || siteIncidents[0];
+      if (!incident) {
+        body = `Aucun incident chantier enregistré dans la base.`;
+      } else {
+        body = buildIncidentAlertWhatsAppMessage(incident, settings.companyName);
+      }
     } else if (messageCategory === 'pointage') {
-      const latestPunch = timePunches[0] || {
-        id: 'PCH-001',
-        workerId: targetWorker?.id || 'USR-01',
-        workerName: targetWorker?.name || currentUser.name,
-        type: 'arrivee',
-        date: new Date().toISOString().split('T')[0],
-        time: '07:55:12',
-        isoTimestamp: new Date().toISOString(),
-        siteLocation: 'Atelier Principal Antsirabe',
-        taskNote: 'Prise de service matinale et briefing sécurité',
-        immutableHash: 'KT-SEAL-89B4C210-PRO'
-      };
-      setGeneratedMessage(buildTimePunchNotificationWhatsAppMessage(latestPunch, settings.companyName));
-    } else if (messageCategory === 'libre') {
-      if (!generatedMessage.startsWith('Bonjour')) {
-        setGeneratedMessage(`Bonjour ${targetWorker?.name || ''},\n\nMessage de la Direction Krukov Tek concernant vos missions en cours.\n\nMerci de confirmer la bonne réception.`);
+      const punch = timePunches.find((p) => p.id === selectedPunchId) || timePunches[0];
+      if (!punch) {
+        body = `Aucun pointage enregistré dans la base.`;
+      } else {
+        body = buildTimePunchNotificationWhatsAppMessage(punch, settings.companyName);
+      }
+    } else {
+      body = `Bonjour ${targetWorker?.name || ''},\n\nMessage officiel de ${settings.companyName} concernant vos activités en cours.\n\nMerci de confirmer la réception.`;
+    }
+
+    if (attachedDocumentId) {
+      const doc = documents.find((d) => d.id === attachedDocumentId);
+      if (doc) {
+        const shareUrl = `${window.location.origin}/api/documents/${encodeURIComponent(doc.id)}/download`;
+        body += `\n\n------------------------------------\nDocument joint : ${doc.title} (${doc.fileName})\nLien interne : ${shareUrl}`;
       }
     }
-  }, [messageCategory, selectedWorkerId, userAccounts, invoices, quotes, missionOrders, siteIncidents, timePunches, settings, currentUser]);
+
+    setGeneratedMessage(body);
+  }, [
+    messageCategory,
+    selectedWorkerId,
+    selectedInvoiceId,
+    selectedQuoteId,
+    selectedMissionId,
+    selectedIncidentId,
+    selectedPunchId,
+    attachedDocumentId,
+    userAccounts,
+    invoices,
+    quotes,
+    missionOrders,
+    siteIncidents,
+    timePunches,
+    wageConfigs,
+    salaryPayments,
+    documents,
+    settings,
+    currentUser,
+  ]);
+
+  const resolvedRecipient = useMemo(() => {
+    if (recipientType === 'worker') {
+      const worker = userAccounts.find((w) => w.id === selectedWorkerId);
+      return {
+        phone: worker?.phone || '',
+        name: worker?.name || 'Collaborateur',
+      };
+    }
+    if (recipientType === 'admin') {
+      return {
+        phone: config.adminAlertNumber || config.businessPhoneNumber,
+        name: 'Direction Krukov Tek',
+      };
+    }
+    return {
+      phone: customPhone,
+      name: customName || 'Contact WhatsApp',
+    };
+  }, [recipientType, selectedWorkerId, userAccounts, config, customPhone, customName]);
+
+  const cleanPhone = formatMadagascarPhone(resolvedRecipient.phone);
+  const directWhatsAppHref = buildWhatsAppLink(resolvedRecipient.phone, generatedMessage);
+
+  const persistConfig = async (updated: WhatsAppConfig, notice: string) => {
+    setConfig(updated);
+    try {
+      if (onSaveConfig) {
+        await onSaveConfig(updated);
+      } else {
+        await api.updateWhatsAppConfig(updated);
+      }
+      showNotice(notice);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Impossible de sauvegarder la configuration WhatsApp.');
+    }
+  };
 
   const handleToggleAutomation = (key: keyof WhatsAppConfig) => {
     const updated = { ...config, [key]: !config[key] };
-    setConfig(updated);
-    saveWhatsAppConfig(updated);
-    showNotice('Paramètre de synchronisation WhatsApp mis à jour');
+    void persistConfig(updated, 'Paramètre WhatsApp mis à jour');
   };
 
   const handleSaveBusinessPhone = (val: string) => {
     const updated = { ...config, businessPhoneNumber: val };
     setConfig(updated);
-    saveWhatsAppConfig(updated);
-    showNotice('Numéro WhatsApp Entreprise enregistré');
   };
 
-  const showNotice = (msg: string) => {
-    setSaveNotification(msg);
-    setTimeout(() => setSaveNotification(''), 3000);
-  };
-
-  const handleSendWhatsApp = () => {
-    let targetPhone = '';
-    let targetName = '';
-
-    if (recipientType === 'worker') {
-      const worker = userAccounts.find(w => w.id === selectedWorkerId);
-      targetPhone = worker?.phone || '';
-      targetName = worker?.name || 'Collaborateur';
-    } else if (recipientType === 'admin') {
-      targetPhone = config.adminAlertNumber || config.businessPhoneNumber;
-      targetName = 'Direction Krukov Tek';
-    } else {
-      targetPhone = customPhone;
-      targetName = customName || 'Contact WhatsApp';
+  const handleLogDispatch = async () => {
+    setErrorBanner('');
+    const cat = messageCategory === 'libre' ? 'discussion' : messageCategory;
+    const payload = {
+      recipientName: resolvedRecipient.name,
+      recipientPhone: cleanPhone || 'Non spécifié',
+      category: cat as WhatsAppMessageLog['category'],
+      messagePreview: generatedMessage.slice(0, 120) + (generatedMessage.length > 120 ? '...' : ''),
+      directLinkUrl: directWhatsAppHref,
+    };
+    try {
+      if (onLogMessage) {
+        await onLogMessage(payload);
+      } else {
+        await api.logWhatsAppMessage(payload);
+      }
+    } catch (err) {
+      console.error('Failed to record WhatsApp dispatch log', err);
     }
+  };
 
-    const clean = formatMadagascarPhone(targetPhone);
-    if (!clean && recipientType !== 'worker') {
-      alert('Veuillez saisir un numéro de téléphone valide (ex: 034 12 345 67)');
+  const handleCloudSend = async () => {
+    if (!cleanPhone) {
+      setErrorBanner('Veuillez renseigner un numéro de téléphone valide pour l\'envoi API Cloud.');
       return;
     }
-
-    openWhatsAppDirect(targetPhone, generatedMessage, messageCategory === 'libre' ? 'discussion' : messageCategory, targetName);
-    setLogs(getWhatsAppLogs());
+    setIsSendingCloud(true);
+    setErrorBanner('');
+    try {
+      await api.sendWhatsAppCloud(cleanPhone, generatedMessage);
+      await handleLogDispatch();
+      showNotice(`Message envoyé via WhatsApp Cloud API à ${resolvedRecipient.name}.`);
+    } catch (err: any) {
+      setErrorBanner(
+        err?.message ||
+          'WhatsApp Cloud API non configurée. Utilisez le bouton d\'envoi direct WhatsApp ci-dessus.'
+      );
+    } finally {
+      setIsSendingCloud(false);
+    }
   };
 
   const handleCopyText = () => {
@@ -259,8 +404,10 @@ export default function WhatsAppSyncHub({
     setTimeout(() => setIsCopied(false), 2000);
   };
 
+  const qrPhone = formatMadagascarPhone(config.businessPhoneNumber) || '261348920145';
+
   return (
-    <div className="bg-white rounded-xl shadow-xs border border-stone-200 overflow-hidden">
+    <div className="bg-white rounded-xl shadow-xs border border-stone-200 overflow-hidden text-left">
       {/* Header */}
       <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-[#541515] p-4 sm:p-6 text-white flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div className="flex items-center gap-3">
@@ -270,27 +417,27 @@ export default function WhatsAppSyncHub({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-bold">Passerelle WhatsApp Business</h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Connecté
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                Actif
               </span>
             </div>
             <p className="text-xs text-stone-300">
-              Synchronisation instantanée des salaires, ordres de mission, alertes incidents & facturation
+              Envoi direct des bulletins de paie, ordres de mission, factures, devis, alertes et liens documentaires
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 self-end sm:self-center">
           {saveNotification && (
-            <span className="text-xs bg-emerald-600 text-white px-2.5 py-1 rounded-md font-bold animate-fade-in">
+            <span className="text-xs bg-emerald-600 text-white px-2.5 py-1 rounded-md font-bold">
               {saveNotification}
             </span>
           )}
           {onClose && (
             <button
+              type="button"
               onClick={onClose}
-              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg transition"
+              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg transition cursor-pointer"
             >
               Fermer
             </button>
@@ -298,11 +445,29 @@ export default function WhatsAppSyncHub({
         </div>
       </div>
 
+      {/* Error banner */}
+      {errorBanner && (
+        <div className="bg-rose-50 border-b border-rose-200 px-4 py-2.5 text-xs text-rose-800 font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner('')}
+            className="text-rose-700 hover:underline font-bold cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {/* Sub Tabs */}
       <div className="flex border-b border-stone-200 bg-stone-50 px-4 pt-2 gap-2 overflow-x-auto">
         <button
+          type="button"
           onClick={() => setActiveSubTab('dispatcher')}
-          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 ${
+          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'dispatcher'
               ? 'bg-white border-t-2 border-emerald-600 text-emerald-950 shadow-xs'
               : 'text-stone-600 hover:text-stone-900'
@@ -313,49 +478,51 @@ export default function WhatsAppSyncHub({
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveSubTab('automations')}
-          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 ${
+          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'automations'
               ? 'bg-white border-t-2 border-emerald-600 text-emerald-950 shadow-xs'
               : 'text-stone-600 hover:text-stone-900'
           }`}
         >
           <SettingsIcon className="w-3.5 h-3.5" />
-          <span>Automatismes & Déclencheurs</span>
+          <span>Paramètres & Déclencheurs</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveSubTab('history')}
-          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 ${
+          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'history'
               ? 'bg-white border-t-2 border-emerald-600 text-emerald-950 shadow-xs'
               : 'text-stone-600 hover:text-stone-900'
           }`}
         >
           <Clock className="w-3.5 h-3.5" />
-          <span>Historique Transmissions ({logs.length})</span>
+          <span>Historique Transmissions ({whatsappLogs.length})</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveSubTab('qrcode')}
-          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 ${
+          className={`px-4 py-2 text-xs font-bold rounded-t-lg transition flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'qrcode'
               ? 'bg-white border-t-2 border-emerald-600 text-emerald-950 shadow-xs'
               : 'text-stone-600 hover:text-stone-900'
           }`}
         >
           <QrCode className="w-3.5 h-3.5" />
-          <span>Appairage & QR Code</span>
+          <span>Lien Direct & QR Code</span>
         </button>
       </div>
 
       {/* Main Content Area */}
       <div className="p-4 sm:p-6">
-        {/* SUBTAB 1: DISPATCHER */}
         {activeSubTab === 'dispatcher' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left Column: Form & Configuration */}
             <div className="lg:col-span-5 space-y-4">
+              {/* Step 1: Category & Entity Selector */}
               <div className="bg-stone-50 border border-stone-200 rounded-lg p-4 space-y-3">
                 <label className="block text-xs font-bold text-stone-700 uppercase tracking-wide">
                   1. Modèle de message officiel
@@ -368,39 +535,134 @@ export default function WhatsAppSyncHub({
                     { id: 'facture', label: 'Facture Client', icon: FileText },
                     { id: 'devis', label: 'Devis Client', icon: FileText },
                     { id: 'pointage', label: 'Pointage', icon: Clock },
-                    { id: 'libre', label: 'Message Libre', icon: MessageSquare }
-                  ].map(tab => {
+                    { id: 'libre', label: 'Message Libre', icon: MessageSquare },
+                  ].map((tab) => {
                     const Icon = tab.icon;
                     return (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setMessageCategory(tab.id as any)}
-                        className={`p-2 rounded-lg border text-left text-xs font-bold transition flex items-center gap-2 ${
+                        className={`p-2 rounded-lg border text-left text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
                           messageCategory === tab.id
                             ? 'bg-emerald-50 border-emerald-600 text-emerald-900 shadow-xs'
                             : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-100'
                         }`}
                       >
-                        <Icon className={`w-3.5 h-3.5 ${messageCategory === tab.id ? 'text-emerald-600' : 'text-stone-400'}`} />
+                        <Icon
+                          className={`w-3.5 h-3.5 ${
+                            messageCategory === tab.id ? 'text-emerald-600' : 'text-stone-400'
+                          }`}
+                        />
                         <span className="truncate">{tab.label}</span>
                       </button>
                     );
                   })}
                 </div>
+
+                {/* Real record selectors */}
+                {messageCategory === 'facture' && invoices.length > 0 && (
+                  <select
+                    value={selectedInvoiceId}
+                    onChange={(e) => setSelectedInvoiceId(e.target.value)}
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                  >
+                    {invoices.map((inv) => (
+                      <option key={inv.id} value={inv.id}>
+                        Facture {inv.id} — {inv.clientName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {messageCategory === 'devis' && quotes.length > 0 && (
+                  <select
+                    value={selectedQuoteId}
+                    onChange={(e) => setSelectedQuoteId(e.target.value)}
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                  >
+                    {quotes.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        Devis {q.id} — {q.clientName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {messageCategory === 'ordre_mission' && missionOrders.length > 0 && (
+                  <select
+                    value={selectedMissionId}
+                    onChange={(e) => setSelectedMissionId(e.target.value)}
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                  >
+                    {missionOrders.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.reference} — {m.clientName} ({m.destination})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {messageCategory === 'incident' && siteIncidents.length > 0 && (
+                  <select
+                    value={selectedIncidentId}
+                    onChange={(e) => setSelectedIncidentId(e.target.value)}
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                  >
+                    {siteIncidents.map((inc) => (
+                      <option key={inc.id} value={inc.id}>
+                        {inc.id} — {inc.title} ({inc.siteName})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {messageCategory === 'pointage' && timePunches.length > 0 && (
+                  <select
+                    value={selectedPunchId}
+                    onChange={(e) => setSelectedPunchId(e.target.value)}
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                  >
+                    {timePunches.slice(0, 30).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.date} {p.time} — {p.workerName} ({p.type})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {documents.length > 0 && (
+                  <div className="pt-1">
+                    <label className="text-[11px] font-bold text-stone-600 block mb-1">
+                      Joindre un lien documentaire (Optionnel) :
+                    </label>
+                    <select
+                      value={attachedDocumentId}
+                      onChange={(e) => setAttachedDocumentId(e.target.value)}
+                      className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-medium text-stone-900"
+                    >
+                      <option value="">Aucun document joint</option>
+                      {documents.map((doc) => (
+                        <option key={doc.id} value={doc.id}>
+                          {doc.title} ({doc.fileName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
-              {/* Recipient Selection */}
+              {/* Step 2: Recipient Selection */}
               <div className="bg-stone-50 border border-stone-200 rounded-lg p-4 space-y-3">
                 <label className="block text-xs font-bold text-stone-700 uppercase tracking-wide">
                   2. Choix du destinataire WhatsApp
                 </label>
-                
+
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => setRecipientType('worker')}
-                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold border transition ${
+                    className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       recipientType === 'worker'
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-100'
@@ -411,7 +673,7 @@ export default function WhatsAppSyncHub({
                   <button
                     type="button"
                     onClick={() => setRecipientType('admin')}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-bold border transition ${
+                    className={`py-1.5 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       recipientType === 'admin'
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-100'
@@ -422,7 +684,7 @@ export default function WhatsAppSyncHub({
                   <button
                     type="button"
                     onClick={() => setRecipientType('custom')}
-                    className={`py-1.5 px-3 rounded-lg text-xs font-bold border transition ${
+                    className={`py-1.5 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       recipientType === 'custom'
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-stone-700 border-stone-200 hover:bg-stone-100'
@@ -440,15 +702,16 @@ export default function WhatsAppSyncHub({
                       onChange={(e) => setSelectedWorkerId(e.target.value)}
                       className="w-full bg-white border border-stone-300 rounded-lg px-3 py-2 text-xs font-medium text-stone-900 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
                     >
-                      {userAccounts.map(worker => (
+                      {userAccounts.map((worker) => (
                         <option key={worker.id} value={worker.id}>
-                          {worker.name} ({worker.role}) - {worker.phone ? formatPhoneDisplay(worker.phone) : 'Pas de tél'}
+                          {worker.name} ({worker.role}) -{' '}
+                          {worker.phone ? formatPhoneDisplay(worker.phone) : 'Pas de téléphone'}
                         </option>
                       ))}
                     </select>
 
                     {(() => {
-                      const sel = userAccounts.find(w => w.id === selectedWorkerId);
+                      const sel = userAccounts.find((w) => w.id === selectedWorkerId);
                       return sel?.phone ? (
                         <div className="text-[11px] text-emerald-700 flex items-center gap-1 font-bold">
                           <CheckCircle2 className="w-3.5 h-3.5" />
@@ -471,7 +734,8 @@ export default function WhatsAppSyncHub({
                       <span>Numéro d'Alerte Direction</span>
                     </div>
                     <p className="text-[11px] text-emerald-800">
-                      Transmis directement au canal d'administration Krukov Tek : <strong>{formatPhoneDisplay(config.adminAlertNumber || config.businessPhoneNumber)}</strong>
+                      Transmis directement au canal Direction :{' '}
+                      <strong>{formatPhoneDisplay(config.adminAlertNumber || config.businessPhoneNumber)}</strong>
                     </p>
                   </div>
                 )}
@@ -504,20 +768,37 @@ export default function WhatsAppSyncHub({
 
               {/* Action Buttons */}
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleSendWhatsApp}
+                <a
+                  href={directWhatsAppHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    if (!cleanPhone && recipientType === 'custom') {
+                      setErrorBanner('Veuillez saisir un numéro WhatsApp ou choisir un contact dans WhatsApp Web.');
+                    }
+                    void handleLogDispatch();
+                  }}
                   className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Envoyer via WhatsApp (1-Clic)</span>
+                  <span>Ouvrir dans WhatsApp (Message pré-rempli)</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleCloudSend}
+                  disabled={isSendingCloud}
+                  className="w-full py-2.5 bg-stone-900 hover:bg-stone-800 text-white rounded-lg font-bold text-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Cloud className="w-4 h-4 text-emerald-400" />
+                  <span>{isSendingCloud ? 'Envoi via Cloud API...' : 'Envoyer via WhatsApp Cloud API (Serveur)'}</span>
                 </button>
 
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={handleCopyText}
-                    className="flex-1 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg font-bold text-xs transition flex items-center justify-center gap-1.5"
+                    className="flex-1 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-lg font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     <span>{isCopied ? 'Texte Copié !' : 'Copier le Texte'}</span>
@@ -537,40 +818,38 @@ export default function WhatsAppSyncHub({
               </div>
             </div>
 
-            {/* Right Column: WhatsApp Live Preview Simulator */}
-            <div className="lg:col-span-7 space-y-2">
+            {/* Right Column: Editable Preview */}
+            <div className="lg:col-span-7 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-stone-700 uppercase tracking-wide flex items-center gap-1.5">
                   <Smartphone className="w-4 h-4 text-emerald-600" />
-                  Aperçu du Message WhatsApp
+                  Aperçu et Personnalisation du Message
                 </span>
-                <span className="text-[10px] text-stone-500">
-                  Formatage automatique avec astérisques et puces
-                </span>
+                <span className="text-[10px] text-stone-500">Modifiable avant envoi</span>
               </div>
 
-              {/* Smartphone Container Mockup */}
-              <div className="bg-[#e5ddd5] dark:bg-[#0b141a] rounded-xl border border-stone-300 p-4 min-h-[380px] max-h-[520px] overflow-y-auto flex flex-col justify-between shadow-inner">
-                {/* Chat Bubble */}
-                <div className="self-end max-w-[90%] bg-[#dcf8c6] dark:bg-[#005c4b] text-stone-900 dark:text-stone-100 rounded-lg rounded-tr-none p-3.5 shadow-sm space-y-2">
-                  <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold flex items-center justify-between border-b border-emerald-200/50 pb-1">
-                    <span>{settings.companyName} Business Gateway</span>
-                    <span>Aujourd'hui</span>
+              <div className="bg-[#e5ddd5] rounded-xl border border-stone-300 p-4 min-h-[340px] flex flex-col justify-between shadow-inner">
+                <div className="self-end w-full max-w-[95%] bg-[#dcf8c6] text-stone-900 rounded-lg rounded-tr-none p-3.5 shadow-sm space-y-2">
+                  <div className="text-[10px] text-emerald-800 font-bold flex items-center justify-between border-b border-emerald-200/50 pb-1">
+                    <span>{settings.companyName} WhatsApp</span>
+                    <span>Destinataire : {resolvedRecipient.name}</span>
                   </div>
 
-                  <div className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
-                    {generatedMessage}
-                  </div>
+                  <textarea
+                    value={generatedMessage}
+                    onChange={(e) => setGeneratedMessage(e.target.value)}
+                    rows={14}
+                    className="w-full bg-transparent text-xs leading-relaxed text-stone-900 focus:outline-none resize-y font-sans"
+                  />
 
-                  <div className="flex justify-end items-center gap-1 text-[9px] text-stone-500 dark:text-stone-300 pt-1">
+                  <div className="flex justify-end items-center gap-1 text-[9px] text-stone-500 pt-1">
                     <span>{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                    <span className="text-blue-500 font-bold">✓✓</span>
+                    <CheckCheck className="w-3.5 h-3.5 text-blue-600" />
                   </div>
                 </div>
 
-                {/* Bottom Bar Info */}
-                <div className="text-center pt-3 text-[10px] text-stone-500">
-                  Passerelle chiffrée de bout en bout • Krukov Tek Madagascar
+                <div className="text-center pt-3 text-[10px] text-stone-600 font-mono">
+                  Envoi via api.whatsapp.com ou Meta Cloud API (si configuré côté serveur)
                 </div>
               </div>
             </div>
@@ -583,14 +862,13 @@ export default function WhatsAppSyncHub({
             <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 sm:p-5 space-y-4">
               <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
                 <SettingsIcon className="w-4 h-4 text-emerald-600" />
-                Déclencheurs d'Envois Automatiques WhatsApp
+                Préférences de Préparation WhatsApp
               </h3>
               <p className="text-xs text-stone-600">
-                Activez les notifications directes WhatsApp pour alerter vos collaborateurs, techniciens et la direction en temps réel dès qu'une action métier survient.
+                Activez les modèles automatiques proposés après les actions métier. L'envoi Cloud API direct requiert WHATSAPP_CLOUD_TOKEN et WHATSAPP_PHONE_NUMBER_ID dans le fichier d'environnement serveur.
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                {/* Auto Payslip */}
                 <div className="bg-white p-4 rounded-lg border border-stone-200 shadow-2xs flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
@@ -598,18 +876,17 @@ export default function WhatsAppSyncHub({
                       <span className="text-xs font-bold text-stone-900">Avis de Salaire / Clôture Fin de Mois</span>
                     </div>
                     <p className="text-[11px] text-stone-500">
-                      Génère et propose automatiquement l'envoi WhatsApp de la fiche de paie détaillée au travailleur lors du règlement de son solde.
+                      Prépare le récapitulatif de paie réel calculé depuis les pointages et versements.
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     checked={config.autoSendSalaryPayslip}
                     onChange={() => handleToggleAutomation('autoSendSalaryPayslip')}
-                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 focus:ring-emerald-500 mt-1 cursor-pointer"
+                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 mt-1 cursor-pointer"
                   />
                 </div>
 
-                {/* Auto Mission */}
                 <div className="bg-white p-4 rounded-lg border border-stone-200 shadow-2xs flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
@@ -617,18 +894,17 @@ export default function WhatsAppSyncHub({
                       <span className="text-xs font-bold text-stone-900">Ordre de Mission & Liste Outillage</span>
                     </div>
                     <p className="text-[11px] text-stone-500">
-                      Transmet instantanément la feuille de mission, le lieu et les équipements assignés au chef d'équipe sur WhatsApp.
+                      Transmet la feuille de mission, le lieu et les équipements assignés au chef d'équipe.
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     checked={config.autoSendMissions}
                     onChange={() => handleToggleAutomation('autoSendMissions')}
-                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 focus:ring-emerald-500 mt-1 cursor-pointer"
+                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 mt-1 cursor-pointer"
                   />
                 </div>
 
-                {/* Auto Incidents */}
                 <div className="bg-white p-4 rounded-lg border border-stone-200 shadow-2xs flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
@@ -636,18 +912,17 @@ export default function WhatsAppSyncHub({
                       <span className="text-xs font-bold text-stone-900">Alertes Incidents Critiques Chantiers</span>
                     </div>
                     <p className="text-[11px] text-stone-500">
-                      Diffuse en direct les incidents signalés sur le terrain (avec coordonnées GPS et détails) vers le numéro d'urgence Direction.
+                      Prépare les alertes d'incidents terrain avec coordonnées GPS vers la Direction.
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     checked={config.autoSendIncidents}
                     onChange={() => handleToggleAutomation('autoSendIncidents')}
-                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 focus:ring-emerald-500 mt-1 cursor-pointer"
+                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 mt-1 cursor-pointer"
                   />
                 </div>
 
-                {/* Auto Pointage */}
                 <div className="bg-white p-4 rounded-lg border border-stone-200 shadow-2xs flex items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
@@ -655,22 +930,21 @@ export default function WhatsAppSyncHub({
                       <span className="text-xs font-bold text-stone-900">Récépissé de Pointage Horodaté</span>
                     </div>
                     <p className="text-[11px] text-stone-500">
-                      Fournit le lien WhatsApp de confirmation de prise de poste avec sceau cryptographique immuable.
+                      Génère le récapitulatif de pointage scellé pour confirmation directe.
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     checked={config.autoSendPointage}
                     onChange={() => handleToggleAutomation('autoSendPointage')}
-                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 focus:ring-emerald-500 mt-1 cursor-pointer"
+                    className="w-4 h-4 text-emerald-600 rounded border-stone-300 mt-1 cursor-pointer"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Business Number Setting */}
             <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 sm:p-5 space-y-3">
-              <h3 className="text-sm font-bold text-stone-900">Numéro WhatsApp Business de l'Entreprise</h3>
+              <h3 className="text-sm font-bold text-stone-900">Numéros WhatsApp de l'Entreprise</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl">
                 <div>
                   <label className="text-[11px] font-bold text-stone-600">Numéro Officiel Krukov Tek :</label>
@@ -678,7 +952,7 @@ export default function WhatsAppSyncHub({
                     type="text"
                     value={config.businessPhoneNumber}
                     onChange={(e) => handleSaveBusinessPhone(e.target.value)}
-                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-mono text-stone-900 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-mono text-stone-900"
                   />
                 </div>
                 <div>
@@ -686,16 +960,19 @@ export default function WhatsAppSyncHub({
                   <input
                     type="text"
                     value={config.adminAlertNumber || ''}
-                    onChange={(e) => {
-                      const updated = { ...config, adminAlertNumber: e.target.value };
-                      setConfig(updated);
-                      saveWhatsAppConfig(updated);
-                    }}
+                    onChange={(e) => setConfig({ ...config, adminAlertNumber: e.target.value })}
                     placeholder="+261 34 00 000 00"
-                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-mono text-stone-900 focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                    className="w-full bg-white border border-stone-300 rounded-lg px-3 py-1.5 text-xs font-mono text-stone-900"
                   />
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => void persistConfig(config, 'Numéros WhatsApp enregistrés en base')}
+                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+              >
+                Enregistrer les numéros
+              </button>
             </div>
           </div>
         )}
@@ -705,21 +982,13 @@ export default function WhatsAppSyncHub({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-stone-700 uppercase tracking-wide">
-                Journal des Messages WhatsApp Transmis ({logs.length})
+                Journal des Messages WhatsApp ({whatsappLogs.length})
               </h3>
-              <button
-                type="button"
-                onClick={() => setLogs(getWhatsAppLogs())}
-                className="text-xs text-emerald-700 font-bold hover:underline flex items-center gap-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Actualiser
-              </button>
             </div>
 
-            {logs.length === 0 ? (
+            {whatsappLogs.length === 0 ? (
               <div className="bg-stone-50 border border-stone-200 rounded-xl p-8 text-center text-stone-500 text-xs">
-                Aucun message WhatsApp n'a encore été expédié depuis cette passerelle.
+                Aucun message WhatsApp n'a encore été journalisé depuis cette passerelle.
               </div>
             ) : (
               <div className="overflow-x-auto border border-stone-200 rounded-xl">
@@ -731,18 +1000,16 @@ export default function WhatsAppSyncHub({
                       <th className="py-2.5 px-3">Numéro</th>
                       <th className="py-2.5 px-3">Catégorie</th>
                       <th className="py-2.5 px-3">Aperçu</th>
-                      <th className="py-2.5 px-3 text-right">Action</th>
+                      <th className="py-2.5 px-3 text-right">Lien</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-100 font-medium">
-                    {logs.map((log) => (
+                    {whatsappLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-stone-50">
                         <td className="py-2.5 px-3 text-stone-500 whitespace-nowrap">
                           {log.date} à {log.time}
                         </td>
-                        <td className="py-2.5 px-3 font-bold text-stone-900">
-                          {log.recipientName}
-                        </td>
+                        <td className="py-2.5 px-3 font-bold text-stone-900">{log.recipientName}</td>
                         <td className="py-2.5 px-3 font-mono text-stone-600">
                           {formatPhoneDisplay(log.recipientPhone)}
                         </td>
@@ -751,9 +1018,7 @@ export default function WhatsAppSyncHub({
                             {log.category.replace('_', ' ')}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 text-stone-600 max-w-xs truncate">
-                          {log.messagePreview}
-                        </td>
+                        <td className="py-2.5 px-3 text-stone-600 max-w-xs truncate">{log.messagePreview}</td>
                         <td className="py-2.5 px-3 text-right">
                           <a
                             href={log.directLinkUrl}
@@ -774,7 +1039,7 @@ export default function WhatsAppSyncHub({
           </div>
         )}
 
-        {/* SUBTAB 4: QR CODE & PAIRING */}
+        {/* SUBTAB 4: QR CODE & DIRECT LINK */}
         {activeSubTab === 'qrcode' && (
           <div className="max-w-md mx-auto bg-stone-50 border border-stone-200 rounded-xl p-6 text-center space-y-4">
             <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
@@ -782,32 +1047,32 @@ export default function WhatsAppSyncHub({
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-base font-bold text-stone-900">Appairage WhatsApp Web Krukov Tek</h3>
+              <h3 className="text-base font-bold text-stone-900">Contact Direct WhatsApp {settings.companyName}</h3>
               <p className="text-xs text-stone-600">
-                Scannez ce code QR avec votre application mobile WhatsApp (Appareils connectés) pour synchroniser votre passerelle.
+                Scannez ce code QR depuis un smartphone pour ouvrir directement une conversation WhatsApp avec le numéro de l'entreprise ({formatPhoneDisplay(config.businessPhoneNumber)}).
               </p>
             </div>
 
-            {/* Realistic QR Mockup */}
             <div className="bg-white p-4 rounded-xl border border-stone-300 shadow-xs inline-block">
               <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent('https://wa.me/261348920145?text=KRUKOV_TEK_GATEWAY_SYNC')}`}
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(
+                  `https://wa.me/${qrPhone}`
+                )}`}
                 alt="QR Code WhatsApp"
                 className="w-48 h-48 mx-auto"
               />
             </div>
 
-            <div className="text-[11px] text-stone-500 space-y-1">
-              <p>1. Ouvrez WhatsApp sur votre smartphone.</p>
-              <p>2. Allez dans Paramètres &gt; Appareils connectés &gt; Connecter un appareil.</p>
-              <p>3. Pointez l'objectif sur ce QR Code.</p>
-            </div>
-
             <div className="pt-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-900 rounded-full text-xs font-bold">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                Passerelle Active - Prête pour l'envoi direct
-              </span>
+              <a
+                href={`https://wa.me/${qrPhone}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Ouvrir wa.me/{qrPhone}
+              </a>
             </div>
           </div>
         )}

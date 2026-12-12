@@ -14,9 +14,6 @@ import {
 } from '../types';
 import { formatAriary } from '../utils';
 
-const CONFIG_STORAGE_KEY = 'krukov_whatsapp_config';
-const LOGS_STORAGE_KEY = 'krukov_whatsapp_logs';
-
 export const DEFAULT_WHATSAPP_CONFIG: WhatsAppConfig = {
   enabled: true,
   businessPhoneNumber: '+261 34 89 201 45',
@@ -33,10 +30,6 @@ export const DEFAULT_WHATSAPP_CONFIG: WhatsAppConfig = {
 
 /**
  * Formats any raw Madagascar phone number into clean international format without symbols
- * Examples:
- *   "034 12 345 67" -> "261341234567"
- *   "+261 38 99 888 77" -> "261389988877"
- *   "0321234567" -> "261321234567"
  */
 export function formatMadagascarPhone(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -70,109 +63,15 @@ export function formatPhoneDisplay(raw: string | undefined | null): string {
 }
 
 /**
- * Loads current WhatsApp integration configuration
+ * Builds a valid WhatsApp link with optional recipient phone and pre-filled message
  */
-export function getWhatsAppConfig(): WhatsAppConfig {
-  try {
-    const stored = localStorage.getItem(CONFIG_STORAGE_KEY);
-    if (stored) {
-      return { ...DEFAULT_WHATSAPP_CONFIG, ...JSON.parse(stored) };
-    }
-  } catch (err) {
-    console.error('Failed to load WhatsApp config', err);
-  }
-  return DEFAULT_WHATSAPP_CONFIG;
-}
-
-/**
- * Saves WhatsApp configuration
- */
-export function saveWhatsAppConfig(config: WhatsAppConfig): void {
-  try {
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-  } catch (err) {
-    console.error('Failed to save WhatsApp config', err);
-  }
-}
-
-/**
- * Retrieves message dispatch logs
- */
-export function getWhatsAppLogs(): WhatsAppMessageLog[] {
-  try {
-    const stored = localStorage.getItem(LOGS_STORAGE_KEY);
-    if (stored) {
-      return JSON.parse(stored);
-    }
-  } catch (err) {
-    console.error('Failed to load WhatsApp logs', err);
-  }
-  return [];
-}
-
-/**
- * Adds an entry to WhatsApp dispatch history
- */
-export function recordWhatsAppLog(
-  data: Omit<WhatsAppMessageLog, 'id' | 'timestamp' | 'date' | 'time'>
-): WhatsAppMessageLog {
-  const now = new Date();
-  const dateStr = now.toISOString().split('T')[0];
-  const timeStr = now.toTimeString().split(' ')[0];
-
-  const newLog: WhatsAppMessageLog = {
-    id: `WA-${Date.now().toString(36).toUpperCase()}`,
-    timestamp: now.toISOString(),
-    date: dateStr,
-    time: timeStr,
-    ...data
-  };
-
-  try {
-    const existing = getWhatsAppLogs();
-    const updated = [newLog, ...existing].slice(0, 100); // keep last 100
-    localStorage.setItem(LOGS_STORAGE_KEY, JSON.stringify(updated));
-  } catch (err) {
-    console.error('Failed to record WhatsApp log', err);
-  }
-
-  return newLog;
-}
-
-/**
- * Opens WhatsApp Web / Mobile directly with the phone and text pre-filled
- */
-export function openWhatsAppDirect(phone: string, message: string, category: WhatsAppMessageLog['category'] = 'discussion', recipientName: string = 'Destinataire'): string {
+export function buildWhatsAppLink(phone: string, message: string): string {
   const sanitizedPhone = formatMadagascarPhone(phone);
   const encodedText = encodeURIComponent(message);
-  
-  let targetUrl = '';
   if (sanitizedPhone) {
-    targetUrl = `https://api.whatsapp.com/send?phone=${sanitizedPhone}&text=${encodedText}`;
-  } else {
-    // Open without phone if not available so user can choose recipient
-    targetUrl = `https://api.whatsapp.com/send?text=${encodedText}`;
+    return `https://api.whatsapp.com/send?phone=${sanitizedPhone}&text=${encodedText}`;
   }
-
-  // Record log
-  recordWhatsAppLog({
-    recipientName,
-    recipientPhone: sanitizedPhone || 'Non spécifié',
-    category,
-    messagePreview: message.slice(0, 120) + (message.length > 120 ? '...' : ''),
-    status: 'envoye',
-    directLinkUrl: targetUrl
-  });
-
-  // Try opening window
-  try {
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
-  } catch (err) {
-    console.warn('Popup blocked, falling back to direct navigation', err);
-    window.location.href = targetUrl;
-  }
-
-  return targetUrl;
+  return `https://api.whatsapp.com/send?text=${encodedText}`;
 }
 
 // -------------------------------------------------------------
@@ -311,7 +210,8 @@ export function buildInvoiceWhatsAppMessage(
   msg += `------------------------------------\n`;
   msg += `*DETAIL DES PRESTATIONS*\n`;
   invoice.items.slice(0, 5).forEach((item, index) => {
-    msg += `${index + 1}. ${item.description} (x${item.quantity}) : ${formatAriary(item.totalHT)}\n`;
+    const itemTotal = item.totalHT ?? (item.unitPriceHT * item.quantity);
+    msg += `${index + 1}. ${item.description} (x${item.quantity}) : ${formatAriary(itemTotal)}\n`;
   });
   if (invoice.items.length > 5) {
     msg += `... et ${invoice.items.length - 5} autre(s) article(s)\n`;
@@ -325,10 +225,10 @@ export function buildInvoiceWhatsAppMessage(
   msg += `*Statut :* ${invoice.status.toUpperCase()}\n`;
   msg += `------------------------------------\n`;
   msg += `*MODES DE REGLEMENT ACCEPTES*\n`;
-  if (settings.phoneMvola) msg += `• MVola : ${settings.phoneMvola} (${settings.managerName})\n`;
+  if (settings.phoneMvola) msg += `• MVola : ${settings.phoneMvola} (${settings.managerName || settings.ownerName})\n`;
   if (settings.phoneOrange) msg += `• Orange Money : ${settings.phoneOrange}\n`;
   if (settings.phoneAirtel) msg += `• Airtel Money : ${settings.phoneAirtel}\n`;
-  if (settings.bankRib) msg += `• RIB Bancaire : ${settings.bankName} - ${settings.bankRib}\n`;
+  if (settings.bankRib) msg += `• RIB Bancaire : ${settings.bankName || ''} - ${settings.bankRib}\n`;
   msg += `------------------------------------\n`;
   msg += `Contact : ${settings.phone} | ${settings.email}\n`;
   msg += `${settings.address}, Antsirabe`;
@@ -352,7 +252,8 @@ export function buildQuoteWhatsAppMessage(
   msg += `------------------------------------\n`;
   msg += `*DETAIL DES PRESTATIONS PROPOSEES*\n`;
   quote.items.slice(0, 5).forEach((item, index) => {
-    msg += `${index + 1}. ${item.description} (x${item.quantity}) : ${formatAriary(item.totalHT)}\n`;
+    const itemTotal = item.totalHT ?? (item.unitPriceHT * item.quantity);
+    msg += `${index + 1}. ${item.description} (x${item.quantity}) : ${formatAriary(itemTotal)}\n`;
   });
   if (quote.items.length > 5) {
     msg += `... et ${quote.items.length - 5} autre(s) prestation(s)\n`;
@@ -378,13 +279,16 @@ export function buildIncidentAlertWhatsAppMessage(
   incident: SiteIncidentReport,
   companyName: string = 'KRUKOV TEK'
 ): string {
+  const reporterName = incident.reportedByName || incident.workerName || 'Collaborateur';
+  const reporterRole = incident.reportedByRole || incident.workerRole || 'Technicien';
+
   let msg = `*ALERTE INCIDENT TECHNIQUE CHANTIER - ${companyName.toUpperCase()}*\n`;
   msg += `*Ref :* ${incident.id}\n`;
   msg += `*Date & Heure :* ${incident.date} a ${incident.time}\n`;
   msg += `*Gravite :* [ ${incident.severity.toUpperCase()} ]\n`;
   msg += `------------------------------------\n`;
   msg += `*Site / Emplacement :* ${incident.siteName}\n`;
-  msg += `*Signale par :* ${incident.reportedByName} (${incident.reportedByRole})\n`;
+  msg += `*Signale par :* ${reporterName} (${reporterRole})\n`;
   msg += `------------------------------------\n`;
   msg += `*NATURE DE L'INCIDENT*\n`;
   msg += `*Titre :* ${incident.title}\n`;
@@ -434,18 +338,22 @@ export function buildDailyReportWhatsAppMessage(
   report: DailyFieldReport,
   companyName: string = 'KRUKOV TEK'
 ): string {
+  const authorName = report.authorName || report.workerName || 'Chef d\'équipe';
+  const progress = report.progressPercentage ?? report.progressPercent;
+  const workDone = report.workAccomplished || report.workDoneText || 'Travaux en cours';
+
   let msg = `*RAPPORT JOURNALIER DE CHANTIER - ${companyName.toUpperCase()}*\n`;
   msg += `*Ref :* ${report.id} | *Date :* ${report.date}\n`;
   msg += `*Site / Projet :* ${report.siteName}\n`;
-  msg += `*Chef d'equipe / Redacteur :* ${report.authorName}\n`;
+  msg += `*Chef d'equipe / Redacteur :* ${authorName}\n`;
   msg += `------------------------------------\n`;
   msg += `*EFFECTIF ET METEO*\n`;
-  msg += `• Effectif sur site : ${report.workersPresentCount} technicien(s)\n`;
+  if (report.workersPresentCount) msg += `• Effectif sur site : ${report.workersPresentCount} technicien(s)\n`;
   if (report.weather) msg += `• Meteo : ${report.weather}\n`;
-  if (report.progressPercentage !== undefined) msg += `• Progression globale : ${report.progressPercentage}%\n`;
+  if (progress !== undefined) msg += `• Progression globale : ${progress}%\n`;
   msg += `------------------------------------\n`;
   msg += `*TRAVAUX REALISES*\n`;
-  msg += `${report.workAccomplished}\n`;
+  msg += `${workDone}\n`;
 
   if (report.materialsUsed) {
     msg += `------------------------------------\n`;

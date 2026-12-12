@@ -16,6 +16,8 @@ export default function DigitalSignatureModal({ user, onSave, onClose }: Digital
   const [strokeWidth, setStrokeWidth] = useState<number>(2.5);
   const [history, setHistory] = useState<ImageData[]>([]);
   const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   // Initialize canvas
   useEffect(() => {
@@ -165,8 +167,9 @@ export default function DigitalSignatureModal({ user, onSave, onClose }: Digital
   };
 
   const handleSaveSignature = async () => {
+    setErrorMsg('');
     if (!hasDrawn) {
-      alert('Veuillez apposer votre signature sur la zone avant de valider.');
+      setErrorMsg('Veuillez apposer votre signature sur la zone avant de valider.');
       return;
     }
 
@@ -190,14 +193,14 @@ export default function DigitalSignatureModal({ user, onSave, onClose }: Digital
       onClose();
     } catch (err) {
       console.error('Error saving signature', err);
-      alert('Erreur lors de l\'enregistrement de la signature.');
+      setErrorMsg("Erreur lors de l'enregistrement de la signature.");
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleRemoveExistingSignature = async () => {
-    if (!confirm('Supprimer la signature enregistrée pour cet agent ?')) return;
+    setErrorMsg('');
     setIsSaving(true);
     try {
       const updatedUser: UserAccount = {
@@ -206,11 +209,12 @@ export default function DigitalSignatureModal({ user, onSave, onClose }: Digital
         signedDate: undefined
       };
       await onSave(updatedUser);
+      setConfirmRemove(false);
       handleClear();
       onClose();
     } catch (err) {
       console.error(err);
-      alert('Erreur lors de la suppression de la signature.');
+      setErrorMsg('Erreur lors de la suppression de la signature.');
     } finally {
       setIsSaving(false);
     }
@@ -355,23 +359,50 @@ export default function DigitalSignatureModal({ user, onSave, onClose }: Digital
         {/* Status indicator */}
         <div className="flex items-center justify-between text-xs text-stone-500 pt-1">
           <div className="flex items-center gap-1.5">
-            <span className={`w-2 h-2 rounded-full ${hasDrawn ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
+            <span className={`w-2 h-2 rounded-full ${hasDrawn ? 'bg-emerald-500' : 'bg-amber-400'}`} />
             <span className="text-[11px]">
               {hasDrawn ? 'Signature prête à être gravée sur le badge' : 'Zone en attente d\'émargement'}
             </span>
           </div>
 
           {user.signatureDataUrl && (
-            <button
-              type="button"
-              onClick={handleRemoveExistingSignature}
-              disabled={isSaving}
-              className="text-[11px] text-red-600 hover:underline cursor-pointer"
-            >
-              Supprimer la signature actuelle
-            </button>
+            confirmRemove ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleRemoveExistingSignature}
+                  disabled={isSaving}
+                  className="text-[11px] font-bold text-red-700 hover:underline cursor-pointer"
+                >
+                  Confirmer la suppression
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemove(false)}
+                  className="text-[11px] text-stone-500 hover:underline cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmRemove(true)}
+                disabled={isSaving}
+                className="text-[11px] text-red-600 hover:underline cursor-pointer"
+              >
+                Supprimer la signature actuelle
+              </button>
+            )
           )}
         </div>
+
+        {errorMsg && (
+          <div className="p-2.5 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs font-semibold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         {/* Modal Actions */}
         <div className="flex justify-end gap-2.5 pt-3 border-t border-stone-200">
